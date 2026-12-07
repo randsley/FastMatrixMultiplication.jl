@@ -1,0 +1,11 @@
+[deps]
+Documenter = "e30172f5-a6a5-5a46-863b-614d45cd2de4"
+DocumenterCitations = "daee34ce-89f3-4625-b898-19384cb65244"
+FastMatrixMultiplication = "b6098d4f-00fe-4887-92b0-78c4282cac97"
+
+[sources]
+FastMatrixMultiplication = {path = ".."}
+
+[compat]
+Documenter = "1.20"
+DocumenterCitations = "1.5"

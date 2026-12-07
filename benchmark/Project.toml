@@ -1,0 +1,6 @@
+[deps]
+BenchmarkTools = "6e4b80f9-dd63-53aa-95a3-0cdb28fa8baf"
+FastMatrixMultiplication = "b6098d4f-00fe-4887-92b0-78c4282cac97"
+
+[sources]
+FastMatrixMultiplication = {path = ".."}
