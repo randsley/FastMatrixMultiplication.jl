@@ -9,6 +9,6 @@ using JET
         Aqua.test_all(FastMatrixMultiplication; stale_deps = false)
     end
     @testset "Static analysis (JET)" begin
-        JET.test_package(FastMatrixMultiplication; target_defined_modules = true)
+        JET.test_package(FastMatrixMultiplication; target_modules = (FastMatrixMultiplication,))
     end
 end
