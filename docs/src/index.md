@@ -8,5 +8,5 @@ This package builds on earlier work, which it credits:
 
 - Benson and Ballard's code generator for practical fast matrix multiplication [Benson2015](@citet).
 - The Lille catalogue of fast matrix multiplication algorithms [SedoglavicFMM](@cite) and the PLinOpt straight-line program tools [PLinOpt](@cite).
-- Perminov's flip-graph catalogue of schemes in small formats [Perminov2025](@cite).
+- Perminov's flip-graph catalogue of schemes in small formats [Perminov2026](@cite).
 - Ian McInerney's Julia prototype of the same name [McInerney2023](@cite).
