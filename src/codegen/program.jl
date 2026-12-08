@@ -220,6 +220,16 @@ function _accumulate!(dst, X, α, overwrite::Bool)
     return dst
 end
 
+# Default product: 5-argument `mul!`, but straight to `BLAS.gemm!` for BLAS element types on
+# strided arrays. On Julia 1.10, `mul!(C, A, B, α, β)` chooses an internal type from the
+# run-time values of α and β, so every call dispatches dynamically and allocates; calling
+# gemm! avoids that on every Julia version.
+_leafmul!(D, X, Y, α, β) = mul!(D, X, Y, α, β)
+function _leafmul!(D::StridedMatrix{T}, X::StridedMatrix{T}, Y::StridedMatrix{T}, α,
+                   β) where {T<:LinearAlgebra.BlasFloat}
+    return BLAS.gemm!('N', 'N', convert(T, α), X, Y, convert(T, β), D)
+end
+
 # product!(D, operand_A(oa), operand_B(ob), α, β). An operand is a view of an input block or a
 # slot matrix; branching on both keeps every call on concrete types (a Union-typed operand
 # would be boxed and dispatched at run time on every product).
@@ -241,9 +251,12 @@ end
 Run one level of `prog`: split `A`, `B`, `C` into blocks of the program's format, and compute
 `C = A B`, calling `product!(D, X, Y, α, β)` (5-argument `mul!` semantics) for each product.
 `slots = (Aslots, Bslots, Pslots)` are vectors of preallocated block-sized matrices, at least
-`prog.nslots` of each. The driver passes a recursive `product!`; the default is `mul!`.
+`prog.nslots` of each. The driver passes a recursive `product!`; the default is `mul!`, or
+`BLAS.gemm!` directly for BLAS element types on strided arrays. With preallocated slots
+the default allocates nothing.
 """
-function run_program!(C, A, B, prog::SchemeProgram, slots; product!::F = mul!) where {F}
+function run_program!(C, A, B, prog::SchemeProgram, slots;
+                      product!::F = _leafmul!) where {F}
     n, m, p = prog.format
     a, k, b = size(A, 1) ÷ n, size(A, 2) ÷ m, size(B, 2) ÷ p
     Aslots, Bslots, Pslots = slots
