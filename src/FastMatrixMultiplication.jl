@@ -15,6 +15,7 @@ export BilinearScheme, VerificationResult, verify, isvalid_scheme, evaluate
 export recursive_exponent, addition_count, growth_factor, error_bound_exponent
 export classical_scheme, strassen, strassen_winograd, dps48
 export read_sms, read_perminov
+export SchemeProgram, run_program, run_program!
 
 include("schemes/types.jl")
 include("schemes/verify.jl")
@@ -24,7 +25,7 @@ include("schemes/analysis.jl")
 include("schemes/builtin.jl")
 include("io/perminov.jl")
 include("io/sms.jl")
-include("codegen/kernels.jl")
+include("codegen/program.jl")
 include("recursive.jl")
 include("api.jl")
 

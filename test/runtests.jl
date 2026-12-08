@@ -233,6 +233,58 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         @test_throws ArgumentError dps48(:nonexistent)
     end
 
+
+    @testset "SchemeProgram: one level" begin
+        perminov = [read_perminov(joinpath(@__DIR__, "data", "perminov", f))
+                    for f in ("2x2x2_m7_ZT.json", "3x3x3_m23_c88_ZT.json",
+                              "2x4x4_m26_ZT.json", "2x3x7_m35_Q.json")]
+        schemes = [BUILTINS; perminov; kron(strassen(), classical_scheme(1, 2, 3))]
+        rng = Xoshiro(20261208)
+        for s in schemes
+            n, m, p = s.format
+            # Exact: rectangular blocks (3 × 2 times 2 × 4), so swapped operands would not
+            # even conform.
+            prog = SchemeProgram(s, Rational{BigInt})
+            A = Rational{BigInt}.(rand(rng, -9:9, 3n, 2m))
+            B = Rational{BigInt}.(rand(rng, -9:9, 2m, 4p))
+            @test run_program(prog, A, B) == A * B
+            @test rank(prog) == rank(s)
+            # Float64, one level on 64 × 64 blocks. The normwise error is O(γ ε) with γ the
+            # growth factor (at most 40 for these schemes, about 1200 for the Q scheme,
+            # whose coefficients also round); 4γ ε leaves room for the BLAS leaf error.
+            pf = SchemeProgram(s, Float64)
+            Af, Bf = rand(rng, 64n, 64m), rand(rng, 64m, 64p)
+            err = norm(run_program(pf, Af, Bf) - Af * Bf) / (norm(Af) * norm(Bf))
+            @test err <= 4 * growth_factor(s) * eps()
+        end
+        # Integer element types: integer schemes run in Int; non-integer coefficients refused.
+        prog = SchemeProgram(strassen_winograd(), Int)
+        A, B = rand(rng, -9:9, 6, 6), rand(rng, -9:9, 6, 6)
+        @test run_program(prog, A, B) == A * B
+        @test eltype(run_program(prog, A, B)) == Int
+        @test_throws ArgumentError SchemeProgram(dps48(:rational), Int)
+        # Unverified schemes are refused.
+        bad = strassen()
+        bad.U[1, 1] += 1
+        @test_throws ArgumentError SchemeProgram(bad, Float64)
+        # Structure: the classical scheme needs no combinations and no slots; a single-block
+        # operand is used in place.
+        pc = SchemeProgram(classical_scheme(2, 2, 2), Float64)
+        @test pc.nslots == (0, 0, 0)
+        @test all(op -> op isa FastMatrixMultiplication.MultiplyOp, pc.ops)
+        @test_throws DimensionMismatch run_program(pc, rand(3, 4), rand(4, 4))
+        # With preallocated slots one level allocates nothing (measured inside a function so
+        # that test-scope globals do not add dispatch allocations).
+        measure(f, args...) = (f(args...); @allocated f(args...))
+        for s in (strassen(), strassen_winograd(), dps48(:accurate), classical_scheme(2, 2, 2))
+            pf = SchemeProgram(s, Float64)
+            n = s.format[1]
+            A, B, C = rand(16n, 16n), rand(16n, 16n), zeros(16n, 16n)
+            slots = Tuple([zeros(16, 16) for _ in 1:pf.nslots[i]] for i in 1:3)
+            @test measure(run_program!, C, A, B, pf, slots) == 0
+            @test C ≈ A * B
+        end
+    end
     @testset "read_perminov" begin
         datadir = joinpath(@__DIR__, "data", "perminov")
         # Catalogue files (see test/data/perminov/SOURCES.md): format and rank from the name.
