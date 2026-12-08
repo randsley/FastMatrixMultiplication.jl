@@ -53,6 +53,17 @@ invertible: they cannot be used in characteristic 2.
 are vectorised row-major; the reader transposes and permutes to the convention above, then
 verifies.
 
+[`read_perminov`](@ref) reads one scheme in the full JSON format of Perminov's flip-graph
+catalogue [Perminov2026](@cite). There `u` and `v` have one row per product with `A` and `B`
+vectorised row-major, and `w` has one row per product with `Cᵀ` vectorised row-major, which
+is `C` in column-major order. Coefficients are integers or strings `"a/b"`. The reader
+refuses schemes over GF(2) (`"z2": true`), which cannot be verified over the rationals, and
+the `_reduced.json` files, which store shared subexpressions rather than `U`, `V`, `W`.
+
+Both readers verify every scheme they return, so a wrong reading of a convention fails
+loudly instead of producing a scheme that computes the wrong product. The tests check this
+by writing schemes in deliberately wrong conventions.
+
 ## Composing schemes
 
 [`kron`](@ref Base.kron(::BilinearScheme, ::BilinearScheme))`(s1, s2)` is the tensor

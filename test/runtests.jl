@@ -232,4 +232,69 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
                                             joinpath(dir, "s_P.sms"), (2, 2, 2))
         @test_throws ArgumentError dps48(:nonexistent)
     end
+
+    @testset "read_perminov" begin
+        datadir = joinpath(@__DIR__, "data", "perminov")
+        # Catalogue files (see test/data/perminov/SOURCES.md): format and rank from the name.
+        for (file, fmt, r) in (("2x2x2_m7_ZT.json", (2, 2, 2), 7),
+                               ("3x3x3_m23_c88_ZT.json", (3, 3, 3), 23),
+                               ("2x4x4_m26_ZT.json", (2, 4, 4), 26),
+                               ("2x3x7_m35_Q.json", (2, 3, 7), 35))
+            s = read_perminov(joinpath(datadir, file))
+            @test s.format == fmt && rank(s) == r && isvalid_scheme(s)
+        end
+        q = read_perminov(joinpath(datadir, "2x3x7_m35_Q.json"))
+        @test q.name == "2x3x7_m35_Q"
+        @test sort(unique(denominator.([q.U; q.V; q.W]))) == [1, 3, 5, 7, 9, 17, 51]
+        @test eltype(read_perminov(joinpath(datadir, "2x2x2_m7_ZT.json"); T = Int).U) == Int
+        @test_throws InexactError read_perminov(joinpath(datadir, "2x3x7_m35_Q.json"); T = Int)
+
+        # Round trip: write a scheme in the catalogue's convention (u, v row-major in A, B;
+        # w row-major in Cᵀ) and read it back. Writing u, v column-major, or w row-major in
+        # C, must fail verification, for square and rectangular formats.
+        function write_perminov(path, S; wrong_uv = false, wrong_w = false, z2 = false,
+                                extra = "")
+            n, m, p = S.format
+            rowmajor(X, s, a, b) = [X[(t-1)%b*a+(t-1)÷b+1, s] for t in 1:a*b]
+            u = [wrong_uv ? S.U[:, s] : rowmajor(S.U, s, n, m) for s in 1:rank(S)]
+            v = [wrong_uv ? S.V[:, s] : rowmajor(S.V, s, m, p) for s in 1:rank(S)]
+            w = [wrong_w ? rowmajor(S.W, s, n, p) : S.W[:, s] for s in 1:rank(S)]
+            js(x) = "[" * join(string.(x), ", ") * "]"
+            open(path, "w") do io
+                print(io, "{\"n\": ", js(collect(S.format)), ", \"m\": ", rank(S),
+                      ", \"z2\": ", z2, extra, ", \"u\": ", js(js.(u)),
+                      ", \"v\": ", js(js.(v)), ", \"w\": ", js(js.(w)), "}")
+            end
+            return path
+        end
+        dir = mktempdir()
+        for S in (strassen(), strassen_winograd(), classical_scheme(2, 3, 4))
+            t = read_perminov(write_perminov(joinpath(dir, "ok.json"), S))
+            @test (t.U, t.V, t.W) == (S.U, S.V, S.W)
+            for (a, b) in ((true, false), (false, true), (true, true))
+                f = write_perminov(joinpath(dir, "bad.json"), S; wrong_uv = a, wrong_w = b)
+                @test_throws ArgumentError read_perminov(f)
+            end
+        end
+        # Rational coefficients written as strings "a/b".
+        f = joinpath(dir, "half.json")
+        open(f, "w") do io
+            # ⟨1,1,1⟩: c = (2a)(b/2).
+            print(io, """{"n": [1, 1, 1], "m": 1, "u": [[2]], "v": [["1/2"]], "w": [[1]]}""")
+        end
+        @test read_perminov(f).V == fill(1 // 2, 1, 1)
+        # Refused inputs: GF(2), reduced format, missing field, wrong row length.
+        @test_throws ArgumentError read_perminov(
+            write_perminov(joinpath(dir, "z2.json"), strassen(); z2 = true))
+        @test_throws ArgumentError read_perminov(
+            write_perminov(joinpath(dir, "red.json"), strassen(); extra = ", \"u_fresh\": []"))
+        open(f, "w") do io
+            print(io, """{"n": [1, 1, 1], "m": 1, "u": [[1]], "v": [[1]]}""")
+        end
+        @test_throws ArgumentError read_perminov(f)
+        open(f, "w") do io
+            print(io, """{"n": [1, 1, 1], "m": 1, "u": [[1, 0]], "v": [[1]], "w": [[1]]}""")
+        end
+        @test_throws DimensionMismatch read_perminov(f)
+    end
 end

@@ -9,11 +9,12 @@ evaluator exist; fast kernels and the recursive driver do not yet.
 module FastMatrixMultiplication
 
 using LinearAlgebra
+import JSON
 
 export BilinearScheme, VerificationResult, verify, isvalid_scheme, evaluate
 export recursive_exponent, addition_count, growth_factor, error_bound_exponent
 export classical_scheme, strassen, strassen_winograd, dps48
-export read_sms
+export read_sms, read_perminov
 
 include("schemes/types.jl")
 include("schemes/verify.jl")
