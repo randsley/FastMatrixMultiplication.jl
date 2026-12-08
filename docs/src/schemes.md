@@ -52,3 +52,28 @@ invertible: they cannot be used in characteristic 2.
 [SedoglavicFMM](@cite). In those files `L` and `R` have one row per product and `A`, `B`, `C`
 are vectorised row-major; the reader transposes and permutes to the convention above, then
 verifies.
+
+## Composing schemes
+
+[`kron`](@ref Base.kron(::BilinearScheme, ::BilinearScheme))`(s1, s2)` is the tensor
+product: a scheme for ⟨n₁n₂, m₁m₂, p₁p₂⟩ of rank `r₁r₂` that does the same multiplications
+as applying `s1` to blocks and `s2` inside each block product. `s1` is the outer level, so
+row `i₂ + n₂(i₁-1)` of the composed `A` is row `i₂` of block row `i₁`. For example,
+`kron(strassen(), strassen())` is ⟨4,4,4⟩ of rank 49, one more multiplication than the
+⟨4,4,4⟩:48 schemes. Growth factors multiply under `kron`, so composing never changes the
+error-bound exponent.
+
+## Metrics
+
+| Function | Value |
+| :--- | :--- |
+| `rank(s)` | number of multiplications `r` |
+| [`recursive_exponent`](@ref)`(s)` | `3 log r / log(nmp)`: the cost exponent when applied recursively |
+| [`addition_count`](@ref)`(s)` | naive additions for `A`, `B` and `C`, and scalings by coefficients other than ±1 |
+| [`growth_factor`](@ref)`(s; p, q)` | `γ_{p,q}` of [Dumas2026](@cite) |
+| [`error_bound_exponent`](@ref)`(s; p, q)` | `log_k γ_{p,q}` for ⟨k,k,k⟩ |
+
+The addition counts treat every linear combination separately. For the ⟨4,4,4⟩:48 schemes
+they are far above what a straight-line program with shared subexpressions needs (760
+naive additions for `dps48(:accurate)`, against 284 operations in the program of
+[Dumas2026](@cite)), so they are an upper bound, not the cost of a generated kernel.

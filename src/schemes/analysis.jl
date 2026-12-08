@@ -3,6 +3,63 @@
 _dual_exponent(q::Real) = q == Inf ? 1.0 : q == 1 ? Inf : q / (q - 1)
 
 """
+    recursive_exponent(s::BilinearScheme) -> Float64
+
+`3 log r / log(nmp)` for a scheme of format ⟨n,m,p⟩ and rank `r`: applied recursively, the
+scheme multiplies `N × N` matrices in `O(N^e)` operations with this exponent `e`. For a
+square format ⟨k,k,k⟩ it is `log_k r`. For a rectangular format the bound is reached by
+combining the scheme with its two cyclic rotations, ⟨m,p,n⟩ and ⟨p,n,m⟩. Lower is faster
+asymptotically; the classical algorithm gives 3.
+
+```jldoctest
+julia> recursive_exponent(strassen())   # log₂ 7
+2.807354922057604
+
+julia> recursive_exponent(classical_scheme(2, 3, 4))
+3.0
+```
+"""
+function recursive_exponent(s::BilinearScheme)
+    n, m, p = s.format
+    return 3 * log(rank(s)) / log(n * m * p)
+end
+
+"""
+    addition_count(s::BilinearScheme) -> NamedTuple
+
+Naive operation counts for one application of the scheme, computing every linear
+combination on its own without sharing common subexpressions:
+
+- `A`, `B`: additions forming the left and right factors, `nnz(U) - r` and `nnz(V) - r`
+  (a combination of `t` terms takes `t - 1` additions);
+- `C`: additions forming the outputs, `nnz(W) - np`;
+- `total`: `A + B + C`;
+- `scalings`: multiplications by a coefficient other than `±1`, counted over `U`, `V` and
+  `W`. They are not in `total`. For the dyadic ⟨4,4,4⟩:48 schemes they are exact
+  multiplications by powers of 2 (or 3/4) in floating point.
+
+Additions are the cost that decides the cross-over against the classical algorithm. A
+generated kernel can share subexpressions and do better: Strassen–Winograd needs 15
+additions with sharing, against 24 here.
+
+```jldoctest
+julia> addition_count(strassen())
+(A = 5, B = 5, C = 8, total = 18, scalings = 0)
+```
+"""
+function addition_count(s::BilinearScheme)
+    n, _, p = s.format
+    r = rank(s)
+    nz(X) = count(!iszero, X)
+    scal(X) = count(x -> !iszero(x) && !isone(abs(x)), X)
+    a = nz(s.U) - r
+    b = nz(s.V) - r
+    c = nz(s.W) - n * p
+    return (A = a, B = b, C = c, total = a + b + c,
+            scalings = scal(s.U) + scal(s.V) + scal(s.W))
+end
+
+"""
     growth_factor(s::BilinearScheme; p = Inf, q = 2) -> Float64
 
 The `(p, q)`-growth factor `γ_{p,q}` of [Dumas2026](@cite), Eq. (4):

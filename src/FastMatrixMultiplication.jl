@@ -11,13 +11,14 @@ module FastMatrixMultiplication
 using LinearAlgebra
 
 export BilinearScheme, VerificationResult, verify, isvalid_scheme, evaluate
-export growth_factor, error_bound_exponent
+export recursive_exponent, addition_count, growth_factor, error_bound_exponent
 export classical_scheme, strassen, strassen_winograd, dps48
 export read_sms
 
 include("schemes/types.jl")
 include("schemes/verify.jl")
 include("schemes/evaluate.jl")
+include("schemes/compose.jl")
 include("schemes/analysis.jl")
 include("schemes/builtin.jl")
 include("io/perminov.jl")

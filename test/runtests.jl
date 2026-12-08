@@ -149,6 +149,58 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         @test_throws ArgumentError growth_factor(strassen(); q = 0.5)
     end
 
+    @testset "kron composes schemes" begin
+        S, C = strassen(), classical_scheme(2, 3, 4)
+        smalls = (strassen(), strassen_winograd(), classical_scheme(2, 2, 2), C,
+                  classical_scheme(1, 2, 3))
+        for a in smalls, b in smalls
+            k = kron(a, b)
+            @test k.format == a.format .* b.format
+            @test rank(k) == rank(a) * rank(b)
+            @test isvalid_scheme(k)
+        end
+        # A 48 scheme as the outer and as the inner level (the ⟨8,8,8⟩ products take ~30 s
+        # to verify, so the partner here is the rank-1 ⟨1,2,1⟩ scheme).
+        @test isvalid_scheme(kron(dps48(:accurate), classical_scheme(1, 2, 1)))
+        @test isvalid_scheme(kron(classical_scheme(1, 2, 1), dps48(:rational)))
+        # The rank-1 ⟨1,1,1⟩ scheme is the identity, and kron is associative: both check
+        # that the row and product orderings are consistent.
+        id1 = classical_scheme(1, 1, 1)
+        for k in (kron(S, id1), kron(id1, S))
+            @test (k.U, k.V, k.W) == (S.U, S.V, S.W)
+        end
+        l, r = kron(kron(S, C), S), kron(S, kron(C, S))
+        @test (l.U, l.V, l.W) == (r.U, r.V, r.W)
+        # Strassen ⊗ Strassen is rank 49; growth factors multiply (Float64 sums, so a few
+        # eps); the coefficient type promotes.
+        SS = kron(S, S)
+        @test rank(SS) == 49
+        for (p, q) in ((Inf, Inf), (Inf, 2), (2, Inf), (2, 2))
+            @test growth_factor(SS; p, q) ≈ growth_factor(S; p, q)^2 rtol = 8eps()
+        end
+        @test eltype(kron(S, dps48(:rational)).U) == Rational{Int}
+        # Applying the composed scheme once is exact like applying S twice.
+        A = Rational{BigInt}.(rand(Xoshiro(11), -9:9, 8, 8))
+        B = Rational{BigInt}.(rand(Xoshiro(12), -9:9, 8, 8))
+        @test evaluate(SS, A, B; depth = 1) == evaluate(S, A, B; depth = 3) == A * B
+    end
+
+    @testset "Recursive exponent and addition counts" begin
+        @test recursive_exponent(strassen()) ≈ log2(7) rtol = 2eps()
+        @test recursive_exponent(dps48(:rational)) ≈ log(4, 48) rtol = 2eps()
+        @test recursive_exponent(classical_scheme(2, 3, 4)) ≈ 3 rtol = 2eps()
+        # Known naive counts: Strassen 18; classical ⟨n,m,p⟩ needs np(m - 1).
+        @test addition_count(strassen()) == (A = 5, B = 5, C = 8, total = 18, scalings = 0)
+        @test addition_count(classical_scheme(2, 3, 4)).total == 2 * 4 * 2
+        @test addition_count(classical_scheme(2, 3, 4)).A == 0
+        @test addition_count(strassen_winograd()).total == 24
+        # Counts of a composed scheme: nnz is multiplicative over kron.
+        S = strassen()
+        nzU = count(!iszero, S.U)
+        @test addition_count(kron(S, S)).A == nzU^2 - 49
+        @test addition_count(dps48(:rational)).scalings > 0
+    end
+
     @testset "read_sms" begin
         dir = mktempdir()
         # Strassen in PLinOpt's row-major, one-row-per-product form, written from the scheme.
