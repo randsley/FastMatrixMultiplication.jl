@@ -29,6 +29,9 @@ jobs:
     name: Julia ${{ matrix.version }} - ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Nightly is an early warning, not a gate: its failures show on the job but do not fail
+    # the workflow.
+    continue-on-error: ${{ matrix.version == 'nightly' }}
     permissions: # needed to allow julia-actions/cache to proactively delete old caches that it has created
       actions: write
       contents: read
@@ -41,12 +44,20 @@ jobs:
         os:
           - ubuntu-latest
           - macOS-latest
+        include:
+          - version: 'nightly'
+            os: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: julia-actions/setup-julia@v3
         with:
           version: ${{ matrix.version }}
       - uses: julia-actions/cache@v3
+      # JET releases are tied to specific Julia versions and usually none supports nightly,
+      # so drop it from the test environment there; runtests.jl skips the JET test set.
+      - name: Drop JET on nightly
+        if: matrix.version == 'nightly'
+        run: sed -i '/^JET = /d' test/Project.toml
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:

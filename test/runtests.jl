@@ -3,7 +3,11 @@ using LinearAlgebra
 using Random
 using Test
 using Aqua
-using JET
+# JET is absent on Julia nightly (CI drops it: no JET release supports nightly).
+const HAS_JET = Base.find_package("JET") !== nothing
+if HAS_JET
+    using JET
+end
 
 const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen(),
                   strassen_winograd(), dps48(:rational), dps48(:accurate),
@@ -14,7 +18,12 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         Aqua.test_all(FastMatrixMultiplication)
     end
     @testset "Static analysis (JET)" begin
-        JET.test_package(FastMatrixMultiplication; target_modules = (FastMatrixMultiplication,))
+        if HAS_JET
+            JET.test_package(FastMatrixMultiplication;
+                             target_modules = (FastMatrixMultiplication,))
+        else
+            @test_skip "JET not installed (Julia nightly)"
+        end
     end
 
     @testset "BilinearScheme constructor" begin
