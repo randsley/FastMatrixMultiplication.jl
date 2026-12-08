@@ -1,14 +1,183 @@
 using FastMatrixMultiplication
+using LinearAlgebra
+using Random
 using Test
 using Aqua
 using JET
 
+const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen(),
+                  strassen_winograd(), dps48(:rational), dps48(:accurate),
+                  dps48(:accurate_261)]
+
 @testset "FastMatrixMultiplication" begin
     @testset "Code quality (Aqua)" begin
-        # stale_deps is off while src/ is still stubs; re-enable once the declared deps are used.
-        Aqua.test_all(FastMatrixMultiplication; stale_deps = false)
+        Aqua.test_all(FastMatrixMultiplication)
     end
     @testset "Static analysis (JET)" begin
         JET.test_package(FastMatrixMultiplication; target_modules = (FastMatrixMultiplication,))
+    end
+
+    @testset "BilinearScheme constructor" begin
+        @test_throws DimensionMismatch BilinearScheme("bad", (2, 2, 2), zeros(Int, 4, 7),
+                                                      zeros(Int, 4, 6), zeros(Int, 4, 7))
+        @test_throws ArgumentError BilinearScheme("bad", (0, 2, 2), zeros(Int, 0, 1),
+                                                  zeros(Int, 4, 1), zeros(Int, 0, 1))
+        @test rank(strassen()) == 7
+        @test rank(dps48()) == 48
+        @test eltype(dps48().U) == Rational{Int}
+    end
+
+    @testset "Exact verification: $(s.name) $(s.format)" for s in BUILTINS
+        v = verify(s)
+        @test isempty(v.failures)
+        @test isvalid_scheme(s)
+    end
+
+    @testset "48 schemes have dyadic coefficients" begin
+        for v in (:rational, :accurate, :accurate_261), X in (dps48(v).U, dps48(v).V, dps48(v).W), c in X
+            @test ispow2(denominator(c))
+        end
+    end
+
+    @testset "Corrupted coefficient fails: $(s.name)" for s in BUILTINS
+        # Changing any single nonzero coefficient breaks the Brent equations, because each
+        # elementary pair singles out one product term. Try every factor matrix.
+        for which in (:U, :V, :W)
+            X = copy(getfield(s, which))
+            idx = findfirst(!iszero, X)
+            X[idx] += 1
+            U, V, W = which == :U ? (X, s.V, s.W) : which == :V ? (s.U, X, s.W) : (s.U, s.V, X)
+            bad = BilinearScheme(s.name * " corrupted", s.format, U, V, W)
+            @test !isvalid_scheme(bad)
+        end
+    end
+
+    @testset "Exact evaluation with non-commuting blocks: $(s.name)" for s in BUILTINS
+        # depth ≥ 1 with blocks bigger than 1×1 means every product has matrix factors, so
+        # this checks that evaluate never assumes commuting entries. Rational{BigInt} entries
+        # make the comparison exact (no tolerance needed).
+        n, m, p = s.format
+        rng = Xoshiro(20261207)
+        for depth in 1:2, blk in (1, 2, 3)
+            depth == 2 && n == 4 && blk == 3 && continue   # 48×48 at depth 2: slow, skip
+            A = Rational{BigInt}.(rand(rng, -9:9, n^depth * blk, m^depth * blk))
+            B = Rational{BigInt}.(rand(rng, -9:9, m^depth * blk, p^depth * blk))
+            @test evaluate(s, A, B; depth) == A * B
+        end
+        A = rand(rng, -9:9, n, m)
+        @test evaluate(s, A, rand(rng, -9:9, m, p); depth = 0) isa Matrix{Int}
+    end
+
+    @testset "An evaluator with swapped factors fails the block check" begin
+        # One level of evaluate, but multiplying (B combination) × (A combination). With
+        # scalar (1×1) blocks entries commute and it still gives A * B; with matrix blocks it
+        # must not. This is the negative control for the block-entry check above.
+        function swapped_evaluate(s, A, B)
+            n, m, p = s.format
+            a, k, b = size(A, 1) ÷ n, size(A, 2) ÷ m, size(B, 2) ÷ p
+            C = zeros(eltype(A), size(A, 1), size(B, 2))
+            S, R = similar(A, a, k), similar(B, k, b)
+            for r in 1:rank(s)
+                FastMatrixMultiplication._combine!(S, view(s.U, :, r), A, n, a, k)
+                FastMatrixMultiplication._combine!(R, view(s.V, :, r), B, m, k, b)
+                P = R * S
+                for idx in axes(s.W, 1)
+                    w = s.W[idx, r]
+                    iszero(w) && continue
+                    i, j = FastMatrixMultiplication._blockindex(idx, n)
+                    view(C, (i-1)*a+1:i*a, (j-1)*b+1:j*b) .+= w .* P
+                end
+            end
+            return C
+        end
+        rng = Xoshiro(1)
+        for s in (strassen(), strassen_winograd(), dps48())
+            n = s.format[1]
+            A1 = Rational{BigInt}.(rand(rng, -9:9, n, n)); B1 = Rational{BigInt}.(rand(rng, -9:9, n, n))
+            @test swapped_evaluate(s, A1, B1) == A1 * B1          # 1×1 blocks: commute
+            A = Rational{BigInt}.(rand(rng, -9:9, 2n, 2n)); B = Rational{BigInt}.(rand(rng, -9:9, 2n, 2n))
+            @test swapped_evaluate(s, A, B) != A * B              # 2×2 blocks: caught
+            @test evaluate(s, A, B) == A * B
+        end
+    end
+
+    @testset "Floating point: error is O(eps) for well-scaled inputs" begin
+        # Tolerance: the normwise error of a bilinear scheme applied ℓ times is bounded by
+        # f(N, ℓ) ⋅ eps(T) ⋅ ‖A‖‖B‖, with f growing geometrically in ℓ [Bini1980, Ballard2016].
+        # The accuracy study (docs/src/accuracy.md) measures at most 15 eps for every built-in
+        # at N = 256 and up to 6 levels of a 2×2 scheme or 3 of a 4×4 one; here N ≤ 64 and
+        # ℓ ≤ 2. 10⁴ ⋅ eps leaves three orders of margin; a wrong coefficient gives an O(1) error.
+        rng = Xoshiro(7)
+        for T in (Float32, Float64), s in BUILTINS
+            n, m, p = s.format
+            depth = 2
+            A = rand(rng, T, n^depth * 4, m^depth * 4) .* 2 .- 1
+            B = rand(rng, T, m^depth * 4, p^depth * 4) .* 2 .- 1
+            C = evaluate(s, A, B; depth)
+            @test eltype(C) == T
+            ref = Float64.(big.(A) * big.(B))
+            @test norm(C - ref) / (norm(A) * norm(B)) <= 1e4 * eps(T)
+        end
+    end
+
+    @testset "Growth factors reproduce Table 2 of Dumas, Pernet & Sedoglavic 2026" begin
+        # Table 2 of arXiv:2603.18699 v3, γ_{p,q} for (p,q) = (∞,∞), (∞,2), (2,∞), (2,2), kept
+        # as printed. The paper rounds to the printed digits (mostly upwards: 4 + 2√2 =
+        # 6.82843 is printed 6.829), so the tolerance is one unit in the last printed digit.
+        table = [
+            (strassen(),           ("12", "6.829", "17.889", "10.453")),
+            (strassen_winograd(),  ("18", "8", "31.241", "14")),
+            (dps48(:rational),     ("288", "38.163", "1032.0", "139.906")),
+            (dps48(:accurate),     ("148", "25.456", "515", "91.21")),
+        ]
+        ulp_printed(t) = occursin('.', t) ? 10.0^(-length(split(t, '.')[2])) : 1.0
+        for (s, printed) in table
+            for ((p, q), t) in zip(((Inf, Inf), (Inf, 2), (2, Inf), (2, 2)), printed)
+                @test abs(growth_factor(s; p, q) - parse(Float64, t)) <= ulp_printed(t)
+            end
+        end
+        # Exact values where a closed form is known; tolerance a few eps for the Float64 sums.
+        @test growth_factor(strassen()) ≈ 4 + 2√2 rtol = 4eps()
+        @test growth_factor(dps48(:accurate_261)) ≈ 16√2 rtol = 4eps()
+        @test error_bound_exponent(dps48(:accurate_261)) ≈ 2.25 rtol = 4eps()
+        # The paper's headline exponents (log₄ γ∞,₂ ≈ 2.335 for the accurate variant).
+        @test round(error_bound_exponent(dps48(:accurate)), digits = 3) == 2.335
+        @test round(error_bound_exponent(strassen()), digits = 3) == 2.772
+        # The classical algorithm: each C entry sums m unit products, so γ∞,₂ = m.
+        @test growth_factor(classical_scheme(3, 3, 3)) == 3
+        @test_throws ArgumentError error_bound_exponent(classical_scheme(2, 3, 4))
+        @test_throws ArgumentError growth_factor(strassen(); q = 0.5)
+    end
+
+    @testset "read_sms" begin
+        dir = mktempdir()
+        # Strassen in PLinOpt's row-major, one-row-per-product form, written from the scheme.
+        s = strassen()
+        rm(i, j, cols) = (i - 1) * cols + j
+        L = zeros(Int, 7, 4); R = zeros(Int, 7, 4); P = zeros(Int, 4, 7)
+        for i in 1:2, j in 1:2
+            L[:, rm(i, j, 2)] = s.U[i+2(j-1), :]
+            R[:, rm(i, j, 2)] = s.V[i+2(j-1), :]
+            P[rm(i, j, 2), :] = s.W[i+2(j-1), :]
+        end
+        function write_sms(path, X)
+            open(path, "w") do io
+                println(io, "# test matrix")
+                println(io, size(X, 1), " ", size(X, 2), " R")
+                for i in axes(X, 1), j in axes(X, 2)
+                    iszero(X[i, j]) || println(io, i, " ", j, " ", X[i, j])
+                end
+                println(io, "0 0 0")
+            end
+        end
+        write_sms(joinpath(dir, "s_L.sms"), L)
+        write_sms(joinpath(dir, "s_R.sms"), R)
+        write_sms(joinpath(dir, "s_P.sms"), P)
+        t = read_sms(joinpath(dir, "s"), (2, 2, 2))
+        @test t.U == s.U && t.V == s.V && t.W == s.W
+        # Same files under the wrong convention (L and R swapped) must not verify.
+        @test_throws ArgumentError read_sms(joinpath(dir, "s_R.sms"), joinpath(dir, "s_L.sms"),
+                                            joinpath(dir, "s_P.sms"), (2, 2, 2))
+        @test_throws ArgumentError dps48(:nonexistent)
     end
 end
