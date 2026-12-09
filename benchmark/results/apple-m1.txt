@@ -1,0 +1,4 @@
+CPU: Apple M1 (apple-m1), 8 logical cores (4 performance, 4 efficiency)
+Memory: 16 GB
+OS: Darwin arm64-apple-darwin, macOS 27.2.1
+Julia: 1.13.3

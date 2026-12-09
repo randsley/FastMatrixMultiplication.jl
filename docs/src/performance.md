@@ -64,7 +64,7 @@ and four threads were measured, so the per-thread rule is an extrapolation beyon
 - For each scheme the cut-offs 64, 128, …, 2048 were tried (4, 8, …, 64 for BigFloat); a
   cut-off that gives the same number of levels as a smaller one is the same plan and is not
   repeated. At N = 8192 with one thread only the most promising configurations were run.
-- Raw results: `benchmark/results/performance.csv`. Reproduce with the commands at the end.
+- Raw results: `benchmark/results/apple-m1.csv` (machine description in `apple-m1.txt`). Reproduce with the commands at the end.
 
 Each table gives, per scheme, the best ratio over the cut-offs tried, with the cut-off and
 the number of levels in brackets. "48 + SW" is one level of `dps48(:accurate_261)` and then
@@ -175,7 +175,7 @@ Strassen–Winograd with sharing, by cut-off:
 every arithmetic operation allocates. Timings depend on the state of the heap: inside one
 long-running process, `mul!` at N = 256 took 3.4 s, against 1.2 s on its first call in a
 fresh process, even with `GC.gc()` before every run. So each configuration below was timed
-in its own process (`benchmark/bigfloat.sh`), with `GC.gc()` before every run.
+in its own process (`benchmark/bigfloat.jl`), with `GC.gc()` before every run.
 
 Even so, generic `mul!` slows from 24 to 10 MFLOP/s between N = 128 and N = 256, and any
 blocking at all avoids that. The **control** column separates the two effects: it runs the
@@ -219,11 +219,15 @@ by timing the programs on 1 × 1 blocks.
 ```bash
 julia --project=benchmark benchmark/performance.jl --threads=1          # OpenBLAS, 1 thread
 julia --project=benchmark benchmark/performance.jl --threads=default    # OpenBLAS, default threads
-julia --project=benchmark benchmark/performance.jl --accelerate --threads=default
-bash benchmark/bigfloat.sh                                              # BigFloat, one process per case
+julia --project=benchmark benchmark/performance.jl --accelerate --threads=default   # macOS
+julia --project=benchmark benchmark/performance.jl --mkl --threads=default          # x86-64
+julia --project=benchmark benchmark/bigfloat.jl                         # BigFloat, one process per case
 julia --project=benchmark benchmark/overhead.jl [--threads=default]
-julia --project=benchmark benchmark/report.jl                           # tables from the CSV
+julia --project=benchmark benchmark/report.jl                           # tables from the CSVs
 ```
+
+Results go to `benchmark/results/<cpu>.csv`, one file per machine (`<cpu>` is Julia's
+`Sys.CPU_NAME`), with a `<cpu>.txt` describing the machine.
 
 The single-thread and four-thread runs take 30 to 50 minutes each on this machine, most
 of it at N = 8192.

@@ -1,9 +1,12 @@
 # Markdown tables for docs/src/performance.md from the CSV written by performance.jl.
 #
-#   julia --project=benchmark benchmark/report.jl [path.csv]
+#   julia --project=benchmark benchmark/report.jl [path.csv ...]
+#
+# With no arguments, every benchmark/results/*.csv (one per machine).
 using Printf
 
-const CSV = get(ARGS, 1, joinpath(@__DIR__, "results", "performance.csv"))
+const DIR = joinpath(@__DIR__, "results")
+const CSVS = isempty(ARGS) ? filter(endswith(".csv"), readdir(DIR; join = true)) : ARGS
 
 function readcsv(path)
     lines = readlines(path)
@@ -16,12 +19,16 @@ function readcsv(path)
     return rows
 end
 
+for CSV in CSVS
+info = splitext(CSV)[1] * ".txt"
+println("\n## ", splitext(basename(CSV))[1])
+isfile(info) && (println(); foreach(l -> println("- ", l), readlines(info)))
 rows = readcsv(CSV)
 groups = unique((r["julia"], r["blas"], r["threads"], r["type"]) for r in rows)
 methods = unique(r["method"] for r in rows if r["method"] != "mul!")
 # Ratios are recomputed from the times, against the `mul!` row of the same group and size,
 # so that configurations timed in separate processes (benchmark/bigfloat.sh) compare too.
-const BASE = Dict((r["julia"], r["blas"], r["threads"], r["type"], r["N"]) => parse(Float64, r["time"])
+BASE = Dict((r["julia"], r["blas"], r["threads"], r["type"], r["N"]) => parse(Float64, r["time"])
                   for r in rows if r["method"] == "mul!")
 ratio(r) = parse(Float64, r["time"]) / BASE[(r["julia"], r["blas"], r["threads"], r["type"], r["N"])]
 
@@ -72,4 +79,5 @@ for (jl, blas, threads, T) in groups
         end
         println()
     end
+end
 end

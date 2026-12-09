@@ -7,7 +7,9 @@
 #   --types=Float64,Float32,BigFloat
 #   --sizes=256,512,...    matrix sizes N (square)
 #   --accelerate           use Apple Accelerate through libblastrampoline (macOS only)
-#   --out=path.csv         append raw results (default: benchmark/results/performance.csv)
+#   --mkl                  use Intel MKL through libblastrampoline (x86-64 only)
+#   --out=path.csv         append raw results (default: benchmark/results/<cpu>.csv, with
+#                          <cpu> = Sys.CPU_NAME, and a <cpu>.txt describing the machine)
 #   --methods=a,b,...      only these methods ("mul!" for the baseline, or scheme names below)
 #   --cutoffs=32,64        only these cut-offs
 #   --cse=true|false       only this setting of common-subexpression sharing
@@ -39,11 +41,13 @@ end
 const OPTS = parse_args(ARGS)
 if get(OPTS, "accelerate", "false") == "true"
     @eval using AppleAccelerate
+elseif get(OPTS, "mkl", "false") == "true"
+    @eval using MKL
 end
 const THREADS = get(OPTS, "threads", "1")
 THREADS == "default" || BLAS.set_num_threads(parse(Int, THREADS))
 const TYPES = [eval(Symbol(t)) for t in split(get(OPTS, "types", "Float64,Float32"), ',')]
-const OUT = get(OPTS, "out", joinpath(@__DIR__, "results", "performance.csv"))
+const OUT = get(OPTS, "out", joinpath(@__DIR__, "results", Sys.CPU_NAME * ".csv"))
 
 # `gc = true` collects garbage before every run: element types such as BigFloat allocate on
 # every operation (generic `mul!` allocates about 1.5 GB at N = 256), so without it a run's
@@ -62,6 +66,19 @@ end
 
 blasname() = get(OPTS, "accelerate", "false") == "true" ? "Accelerate" :
              basename(BLAS.get_config().loaded_libs[1].libname)
+
+# A description of the machine next to its results (written once, not overwritten).
+function write_machine_info(csv)
+    path = splitext(csv)[1] * ".txt"
+    isfile(path) && return
+    open(path, "w") do io
+        println(io, "CPU: ", Sys.cpu_info()[1].model, " (", Sys.CPU_NAME, "), ",
+                Sys.CPU_THREADS, " logical cores")
+        println(io, "Memory: ", round(Int, Sys.total_memory() / 2^30), " GB")
+        println(io, "OS: ", Sys.KERNEL, " ", Sys.MACHINE)
+        println(io, "Julia: ", VERSION)
+    end
+end
 
 const SCHEMES = [("Strassen–Winograd", strassen_winograd()),
                  ("Strassen", strassen()),
@@ -90,6 +107,7 @@ function run_study()
     newfile = !isfile(OUT)
     io = open(OUT, "a")
     newfile && println(io, "julia,blas,threads,type,N,method,cutoff,cse,levels,time,gflops,ratio")
+    write_machine_info(OUT)
     env = (string(VERSION), blasname(), BLAS.get_num_threads())
     println("Julia ", env[1], ", ", Sys.CPU_NAME, ", BLAS ", env[2], ", ", env[3], " thread(s)")
     rng = Xoshiro(20261209)
