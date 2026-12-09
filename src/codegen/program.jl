@@ -406,12 +406,14 @@ function _axpy_column!(dst, c, Y, j, overwrite::Bool)
     return dst
 end
 
-# dst ← β dst + α X, with β = 0 meaning overwrite (never reads dst).
-function _accumulate!(dst, X, α, overwrite::Bool)
-    if overwrite
+# dst ← β dst + α X; β = 0 overwrites without reading dst (as `mul!` does).
+function _accumulate!(dst, X, α, β)
+    if iszero(β)
         dst .= α .* X
-    else
+    elseif isone(β)
         dst .+= α .* X
+    else
+        dst .= β .* dst .+ α .* X
     end
     return dst
 end
@@ -442,20 +444,26 @@ function _multiply!(product!::F, D, A, B, oa, ob, (n, m, a, k, b), Aslots, Bslot
 end
 
 """
-    run_program!(C, A, B, prog, slots; product! = mul!)
+    run_program!(C, A, B, prog, slots, α = true, β = false; product! = mul!)
 
 Run one level of `prog`: split `A`, `B`, `C` into blocks of the program's format, and compute
-`C = A B`, calling `product!(D, X, Y, α, β)` (5-argument `mul!` semantics) for each product.
-`slots = (Aslots, Bslots, Pslots)` are vectors of preallocated block-sized matrices, at least
-`prog.nslots` of each. The driver passes a recursive `product!`; the default is `mul!`, or
-`BLAS.gemm!` directly for BLAS element types on strided arrays. With preallocated slots
-the default allocates nothing.
+`C = β C + α A B` (5-argument `mul!` semantics; `β = 0` never reads `C`), calling
+`product!(D, X, Y, α′, β′)` for each block product. `slots = (Aslots, Bslots, Pslots)` are
+vectors of preallocated block-sized matrices, at least `prog.nslots` of each. The recursive
+driver passes a `product!` that recurses; the default is `mul!`, or `BLAS.gemm!` directly
+for BLAS element types on strided arrays. With preallocated slots the default allocates
+nothing.
+
+`α` and `β` are applied where the program writes `C`: the first write to each block scales
+the old contents by `β`, and every contribution is scaled by `α`. Temporaries are not
+scaled.
 """
-function run_program!(C, A, B, prog::SchemeProgram, slots;
-                      product!::F = _leafmul!) where {F}
+function run_program!(C, A, B, prog::SchemeProgram{T}, slots, α = true, β = false;
+                      product!::F = _leafmul!) where {T,F}
     n, m, p = prog.format
     a, k, b = size(A, 1) ÷ n, size(A, 2) ÷ m, size(B, 2) ÷ p
     Aslots, Bslots, Pslots = slots
+    αT, βT = convert(T, α), convert(T, β)
     for op in prog.ops
         if op isa CombineOp
             if op.side == 1
@@ -466,17 +474,19 @@ function run_program!(C, A, B, prog::SchemeProgram, slots;
         elseif op isa MultiplyOp
             if op.dest > 0
                 _multiply!(product!, _block(C, op.dest, n, a, b), A, B, op.a, op.b,
-                           (n, m, a, k, b), Aslots, Bslots, op.alpha, !op.overwrite)
+                           (n, m, a, k, b), Aslots, Bslots, op.alpha * αT,
+                           op.overwrite ? βT : one(T))
             else
                 _multiply!(product!, Pslots[-op.dest], A, B, op.a, op.b, (n, m, a, k, b),
-                           Aslots, Bslots, op.alpha, !op.overwrite)
+                           Aslots, Bslots, op.alpha, op.overwrite ? zero(T) : one(T))
             end
         else
             P = Pslots[op.src]
             if op.dest > 0
-                _accumulate!(_block(C, op.dest, n, a, b), P, op.coef, op.overwrite)
+                _accumulate!(_block(C, op.dest, n, a, b), P, op.coef * αT,
+                             op.overwrite ? βT : one(T))
             else
-                _accumulate!(Pslots[-op.dest], P, op.coef, op.overwrite)
+                _accumulate!(Pslots[-op.dest], P, op.coef, op.overwrite ? zero(T) : one(T))
             end
         end
     end

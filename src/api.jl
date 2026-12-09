@@ -1,1 +1,83 @@
-# Public API: fastmul, fastmul!, algorithm selection.
+# Public API: fastmul, fastmul!.
+
+function _check_sizes(C, A, B)
+    size(A, 2) == size(B, 1) || throw(DimensionMismatch("A is $(size(A)) but B is $(size(B))"))
+    size(C) == (size(A, 1), size(B, 2)) ||
+        throw(DimensionMismatch("C is $(size(C)), but A B is $((size(A, 1), size(B, 2)))"))
+    (Base.mightalias(C, A) || Base.mightalias(C, B)) &&
+        throw(ArgumentError("C must not share memory with A or B"))
+    return nothing
+end
+
+"""
+    fastmul!(C, A, B, plan::FastMulPlan, α = true, β = false)
+    fastmul!(C, A, B, α = true, β = false; scheme = strassen_winograd(), cutoff, maxdepth, cse = true)
+
+`C = β C + α A B` by recursive fast matrix multiplication, with `mul!` semantics (`β = 0`
+never reads `C`; `C` must not share memory with `A` or `B`). The first form uses a plan from
+[`plan_fastmul`](@ref) for `C`'s element type and these sizes, and allocates nothing. The
+second builds the plan first; the keywords are those of [`plan_fastmul`](@ref).
+
+Each level splits the matrices into the scheme's blocks and runs its
+[`SchemeProgram`](@ref); blocks below the cut-off are multiplied with `mul!` (BLAS for
+`Float32`, `Float64` and their complex types). Exact element types give the exact product:
+
+```jldoctest
+julia> A = Rational{BigInt}[i // (i + j) for i in 1:5, j in 1:5];
+
+julia> B = Rational{BigInt}[j - i for i in 1:5, j in 1:5];
+
+julia> C = similar(A);
+
+julia> fastmul!(C, A, B; cutoff = 1) == A * B   # Strassen–Winograd, peeling the odd row and column
+true
+```
+"""
+function fastmul!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix,
+                  plan::FastMulPlan{T}, α = true, β = false) where {T}
+    _check_sizes(C, A, B)
+    (size(A)..., size(B, 2)) == plan.dims ||
+        throw(DimensionMismatch("the plan is for sizes $(plan.dims) as (M, K, N), got " *
+                                "$((size(A)..., size(B, 2)))"))
+    eltype(C) == T ||
+        throw(ArgumentError("the plan is for element type $T, but C has $(eltype(C))"))
+    _fastmul_level!(_blockview(C), _blockview(A), _blockview(B), convert(T, α), convert(T, β),
+                    plan, 1)
+    return C
+end
+
+function fastmul!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, α = true,
+                  β = false; scheme = strassen_winograd(), kwargs...)
+    _check_sizes(C, A, B)
+    plan = plan_fastmul(scheme, eltype(C), size(A, 1), size(A, 2), size(B, 2); kwargs...)
+    return fastmul!(C, A, B, plan, α, β)
+end
+
+"""
+    fastmul(A, B; scheme = strassen_winograd(), cutoff, maxdepth, cse = true)
+    fastmul(A, B, plan::FastMulPlan)
+
+`A B` by recursive fast matrix multiplication, in the promoted element type of `A` and `B`;
+see [`fastmul!`](@ref) and [`plan_fastmul`](@ref).
+
+```jldoctest
+julia> A = [1 2 3; 4 5 6; 7 8 9; 1 0 1]; B = [1 0; 0 1; 1 1];
+
+julia> fastmul(A, B; cutoff = 1) == A * B
+true
+```
+
+Integer element types work with schemes whose coefficients are integers; a scheme with
+other coefficients (such as [`dps48`](@ref)) is refused with an `ArgumentError` rather
+than computed in another type.
+"""
+function fastmul(A::AbstractMatrix, B::AbstractMatrix; kwargs...)
+    T = promote_type(eltype(A), eltype(B))
+    C = similar(A, T, size(A, 1), size(B, 2))
+    return fastmul!(C, A, B; kwargs...)
+end
+
+function fastmul(A::AbstractMatrix, B::AbstractMatrix, plan::FastMulPlan{T}) where {T}
+    C = similar(A, T, size(A, 1), size(B, 2))
+    return fastmul!(C, A, B, plan)
+end

@@ -319,6 +319,86 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
             @test C ≈ A * B
         end
     end
+    @testset "fastmul: recursive driver" begin
+        perminov = [read_perminov(joinpath(@__DIR__, "data", "perminov", f))
+                    for f in ("3x3x3_m23_c88_ZT.json", "2x4x4_m26_ZT.json", "2x3x7_m35_Q.json")]
+        rng = Xoshiro(20261209)
+        # Exact: every scheme, sizes that do not divide (peeling at every level), rectangular,
+        # depths 1 to 3, with and without sharing.
+        schemes = Any[BUILTINS; perminov; kron(strassen(), classical_scheme(1, 2, 3));
+                      [[dps48(:rational), strassen_winograd()]]]
+        for s in schemes, cse in (false, true)
+            A = Rational{BigInt}.(rand(rng, -9:9, 29, 31))
+            B = Rational{BigInt}.(rand(rng, -9:9, 31, 30))
+            for d in 1:3
+                plan = plan_fastmul(s, A, B; cutoff = 1, maxdepth = d, cse)
+                @test 1 <= length(plan.programs) <= d
+                @test fastmul(A, B, plan) == A * B
+            end
+        end
+        # Divisible sizes: the same as the reference evaluator.
+        A = Rational{BigInt}.(rand(rng, -9:9, 16, 16))
+        B = Rational{BigInt}.(rand(rng, -9:9, 16, 16))
+        @test fastmul(A, B; scheme = strassen(), cutoff = 1, maxdepth = 3) ==
+              evaluate(strassen(), A, B; depth = 3)
+        # α and β, as in mul!.
+        C0 = Rational{BigInt}.(rand(rng, -9:9, 16, 16))
+        C = copy(C0)
+        fastmul!(C, A, B, 3 // 2, -2; cutoff = 1)
+        @test C == -2 * C0 + 3 // 2 * A * B
+        C = fill(Rational{BigInt}(1 // 0), 16, 16)       # β = 0 never reads C
+        @test fastmul!(C, A, B; cutoff = 1) == A * B
+        # Inputs that are not `Matrix`: a transpose and a strided view.
+        At = transpose(A)
+        Bv = view(Rational{BigInt}.(rand(rng, -9:9, 20, 20)), 2:17, 3:2:19)
+        @test fastmul(At, Bv; cutoff = 1) == At * Bv
+        # Integers: integer schemes stay in Int; others are refused.
+        Ai, Bi = rand(rng, -9:9, 21, 22), rand(rng, -9:9, 22, 23)
+        @test fastmul(Ai, Bi; cutoff = 2) == Ai * Bi
+        @test eltype(fastmul(Ai, Bi; cutoff = 2)) == Int
+        @test_throws ArgumentError fastmul(rand(1:9, 8, 8), rand(1:9, 8, 8);
+                                           scheme = dps48(:rational), cutoff = 1)
+        # No level when the blocks would fall below the cut-off: plain mul!.
+        @test isempty(plan_fastmul(strassen(), Float64, 100, 100, 100; cutoff = 51).programs)
+        @test length(plan_fastmul(strassen(), Float64, 100, 100, 100; cutoff = 50).programs) == 1
+        @test isempty(plan_fastmul(strassen(), Float64, 100, 100, 100; maxdepth = 0).programs)
+        # Floating point, several element types, depth 3 on 72 × 72 (peeling at 9 × 9). The
+        # normwise error bound grows like γ^ℓ for ℓ levels [Dumas2026], with γ the growth
+        # factor (≈ 12 for Strassen–Winograd); 4 γ^ℓ ε also covers the leaf products.
+        γ = growth_factor(strassen_winograd())
+        for T in (Float32, Float64, ComplexF64, BigFloat)
+            A, B = randn(rng, T, 72, 72), randn(rng, T, 72, 72)
+            plan = plan_fastmul(strassen_winograd(), A, B; cutoff = 9)
+            @test length(plan.programs) == 3
+            C = fastmul(A, B, plan)
+            @test eltype(C) == T
+            @test norm(C - A * B) / (norm(A) * norm(B)) <= 4 * γ^3 * eps(real(T))
+        end
+        # With a plan, no allocations (Float64 with BLAS leaves, with peeling).
+        measure(f, args...) = (f(args...); @allocated f(args...))
+        for s in (strassen_winograd(), dps48(:accurate), [dps48(:accurate), strassen()]),
+                cse in (false, true)
+            A, B, C = rand(rng, 203, 211), rand(rng, 211, 197), zeros(203, 197)
+            plan = plan_fastmul(s, A, B; cutoff = 16, cse)
+            @test !isempty(plan.programs)
+            @test measure(fastmul!, C, A, B, plan) == 0
+            @test C ≈ A * B
+        end
+        # Workspace: as many elements as the slots of every level hold.
+        plan = plan_fastmul(strassen_winograd(), Float64, 64, 64, 64; cutoff = 16, cse = false)
+        @test workspace_length(plan) == 3 * 32^2 + 3 * 16^2
+        # Errors.
+        A, B = rand(8, 8), rand(8, 8)
+        plan = plan_fastmul(strassen(), A, B; cutoff = 2)
+        @test_throws DimensionMismatch fastmul!(zeros(8, 8), A, rand(8, 9), plan)
+        @test_throws DimensionMismatch fastmul!(zeros(8, 9), A, B)
+        @test_throws ArgumentError fastmul!(zeros(Float32, 8, 8), A, B, plan)
+        @test_throws ArgumentError fastmul!(A, A, B)
+        @test_throws ArgumentError plan_fastmul(SchemeProgram(strassen(), Float32), A, B;
+                                                cutoff = 2)
+        @test_throws ArgumentError plan_fastmul(BilinearScheme[], A, B)
+        @test_throws ArgumentError plan_fastmul(strassen(), A, B; cutoff = 0)
+    end
     @testset "read_perminov" begin
         datadir = joinpath(@__DIR__, "data", "perminov")
         # Catalogue files (see test/data/perminov/SOURCES.md): format and rank from the name.
