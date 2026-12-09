@@ -1,0 +1,6 @@
+Julia 1.13.3, apple-m1, 4 Julia threads, 4 BLAS threads (libopenblas64_.0.3.30.dylib)
+Addition kernel dst = X11 - X22 alone, time with k tasks / time with 1 task:
+  n =  512: 1 task 55.2 GB/s; 1 tasks 1.0, 2 tasks 0.75, 4 tasks 0.44
+  n = 1024: 1 task 37.3 GB/s; 1 tasks 1.0, 2 tasks 1.04, 4 tasks 0.96
+  n = 2048: 1 task 27.4 GB/s; 1 tasks 1.0, 2 tasks 0.95, 4 tasks 0.8
+  n = 4096: 1 task 29.5 GB/s; 1 tasks 1.0, 2 tasks 0.86, 4 tasks 0.81

@@ -269,7 +269,8 @@ function FMM.plan_fastmul(scheme, A::MatElem, B::MatElem; cutoff::Integer = _DEF
                       V[_slot(R, a, b) for _ in 1:prog.nslots[3]]))
         dims = (a, k, b)
     end
-    return FastMulPlan{E,V}((M, K, N), programs, levels, slots, Int(cutoff))
+    # Block additions on ring matrices are not threaded (threads = 1).
+    return FastMulPlan{E,V}((M, K, N), programs, levels, slots, Int(cutoff), 1)
 end
 
 _ringof(plan::FastMulPlan) =

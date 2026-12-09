@@ -384,6 +384,25 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
             @test measure(fastmul!, C, A, B, plan) == 0
             @test C ≈ A * B
         end
+        # Threaded block additions: the first-level blocks (about 257 × 256 for the 4 × 4
+        # schemes) are above the threshold; the result equals the unthreaded one bit for bit
+        # (each column is computed the same way), for α and β too. Tasks are spawned whether
+        # or not Julia has several threads.
+        for s in (strassen_winograd(), dps48(:accurate_261), [dps48(:accurate), strassen()]),
+                T in (Float64, ComplexF32)
+            A, B, C0 = randn(rng, T, 1031, 1021), randn(rng, T, 1021, 1033), randn(rng, T, 1031, 1033)
+            p1 = plan_fastmul(s, A, B; cutoff = 128, threads = 1)
+            p4 = plan_fastmul(s, A, B; cutoff = 128, threads = 4)
+            @test p4.threads == 4 && p1.threads == 1
+            @test all(v -> FastMatrixMultiplication._ntasks(v[1], p4.threads) > 1, p4.slots[1])
+            @test fastmul(A, B, p4) == fastmul(A, B, p1)
+            C1, C4 = copy(C0), copy(C0)
+            @test fastmul!(C4, A, B, p4, 2, 3) == fastmul!(C1, A, B, p1, 2, 3)
+        end
+        @test plan_fastmul(strassen(), Float64, 8, 8, 8).threads == 1    # opt-in
+        @test_throws ArgumentError plan_fastmul(strassen(), Float64, 8, 8, 8; threads = 0)
+        # Small blocks are never threaded (and so allocate nothing, see above).
+        @test FastMatrixMultiplication._ntasks(zeros(100, 100), 8) == 1
         # Workspace: as many elements as the slots of every level hold.
         plan = plan_fastmul(strassen_winograd(), Float64, 64, 64, 64; cutoff = 16, cse = false)
         @test workspace_length(plan) == 3 * 32^2 + 3 * 16^2

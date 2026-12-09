@@ -406,7 +406,11 @@ _oncpu(::Type) = false
 # Elsewhere (GPU arrays): one fused broadcast over all the terms, a single kernel.
 function _combine!(dst, X, rows, h, w, slots, srcs, coefs)
     _oncpu(dst) || return _combine_broadcast!(dst, X, rows, h, w, slots, srcs, coefs)
-    for j in axes(dst, 2)
+    return _combine_columns!(dst, X, rows, h, w, slots, srcs, coefs, axes(dst, 2))
+end
+
+function _combine_columns!(dst, X, rows, h, w, slots, srcs, coefs, cols)
+    for j in cols
         for t in eachindex(srcs)
             o, c = srcs[t], coefs[t]
             if o > 0
@@ -440,6 +444,44 @@ function _axpy_column!(dst, c, Y, j, overwrite::Bool)
             dst[i, j] += c * Y[i, j]
         end
     end
+    return dst
+end
+
+# ---- Multithreaded block additions ------------------------------------------------------
+#
+# The block additions are memory-bound passes that would otherwise run on one thread while
+# the leaf products use every BLAS thread. On the CPU, a block with at least `_THREAD_MIN`
+# elements has its columns split into contiguous chunks, one task (Julia thread) each. Each
+# column is computed exactly as without threads, so the result is the same bit for bit.
+# Smaller blocks, GPU arrays and AbstractAlgebra matrices take the unthreaded path, which
+# allocates nothing (spawning tasks allocates a little).
+const _THREAD_MIN = 2^15
+
+_ntasks(dst, threads) =
+    (threads > 1 && _oncpu(dst) && length(dst) >= _THREAD_MIN) ? min(threads, size(dst, 2)) : 1
+
+function _oncolumns(f::F, ntasks, ncols) where {F}
+    chunk = cld(ncols, ntasks)
+    @sync for k in 1:ntasks
+        cols = (k-1)*chunk+1:min(k*chunk, ncols)
+        isempty(cols) || Threads.@spawn f(cols)
+    end
+    return nothing
+end
+
+function _combine_threaded!(dst, X, rows, h, w, slots, srcs, coefs, threads)
+    nt = _ntasks(dst, threads)
+    nt == 1 && return _combine!(dst, X, rows, h, w, slots, srcs, coefs)
+    _oncolumns(cols -> _combine_columns!(dst, X, rows, h, w, slots, srcs, coefs, cols), nt,
+               size(dst, 2))
+    return dst
+end
+
+function _accumulate_threaded!(dst, X, α, β, threads)
+    nt = _ntasks(dst, threads)
+    nt == 1 && return _accumulate!(dst, X, α, β)
+    _oncolumns(cols -> _accumulate!(view(dst, :, cols), view(X, :, cols), α, β), nt,
+               size(dst, 2))
     return dst
 end
 
@@ -484,7 +526,7 @@ function _multiply!(product!::F, D, A, B, oa, ob, (n, m, a, k, b), Aslots, Bslot
 end
 
 """
-    run_program!(C, A, B, prog, slots, α = true, β = false; product! = mul!)
+    run_program!(C, A, B, prog, slots, α = true, β = false; product! = mul!, threads = 1)
 
 Run one level of `prog`: split `A`, `B`, `C` into blocks of the program's format, and compute
 `C = β C + α A B` (5-argument `mul!` semantics; `β = 0` never reads `C`), calling
@@ -497,9 +539,13 @@ nothing.
 `α` and `β` are applied where the program writes `C`: the first write to each block scales
 the old contents by `β`, and every contribution is scaled by `α`. Temporaries are not
 scaled.
+
+With `threads > 1`, block additions on CPU arrays of at least 2^15 elements are split by
+columns over that many tasks (Julia threads); the result is the same bit for bit, and those
+additions allocate a little.
 """
 function run_program!(C, A, B, prog::SchemeProgram{T}, slots, α = true, β = false;
-                      product!::F = _leafmul!) where {T,F}
+                      product!::F = _leafmul!, threads::Int = 1) where {T,F}
     n, m, p = prog.format
     a, k, b = size(A, 1) ÷ n, size(A, 2) ÷ m, size(B, 2) ÷ p
     Aslots, Bslots, Pslots = slots
@@ -509,9 +555,9 @@ function run_program!(C, A, B, prog::SchemeProgram{T}, slots, α = true, β = fa
     for op in prog.ops
         if op isa CombineOp
             if op.side == 1
-                _combine!(Aslots[op.slot], A, n, a, k, Aslots, op.srcs, op.coefs)
+                _combine_threaded!(Aslots[op.slot], A, n, a, k, Aslots, op.srcs, op.coefs, threads)
             else
-                _combine!(Bslots[op.slot], B, m, k, b, Bslots, op.srcs, op.coefs)
+                _combine_threaded!(Bslots[op.slot], B, m, k, b, Bslots, op.srcs, op.coefs, threads)
             end
         elseif op isa MultiplyOp
             if op.dest > 0
@@ -525,10 +571,11 @@ function run_program!(C, A, B, prog::SchemeProgram{T}, slots, α = true, β = fa
         else
             P = Pslots[op.src]
             if op.dest > 0
-                _accumulate!(_block(C, op.dest, n, a, b), P, op.coef * αT,
-                             op.overwrite ? βT : oneT)
+                _accumulate_threaded!(_block(C, op.dest, n, a, b), P, op.coef * αT,
+                                      op.overwrite ? βT : oneT, threads)
             else
-                _accumulate!(Pslots[-op.dest], P, op.coef, op.overwrite ? zeroT : oneT)
+                _accumulate_threaded!(Pslots[-op.dest], P, op.coef, op.overwrite ? zeroT : oneT,
+                                      threads)
             end
         end
     end

@@ -490,6 +490,23 @@ Each configuration in its own process, as above.
 | 128 | 14.5 | **0.96 (32, 2)** | 0.99 (64, 1) | 1.09 (16, 1) | 1.06 (64, 1) | 1.01 (64, 1) |
 | 256 | 9.4 | **0.58 (64, 2)** | **0.59 (64, 2)** | **0.62 (32, 1)** | **0.73 (64, 2)** | **0.61 (64, 2)** |
 
+## [Threaded block additions](@id perf-threads)
+
+`plan_fastmul(…; threads = k)` splits each block addition on the CPU over `k` Julia threads
+(blocks of at least 2^15 elements, by columns; the result is the same bit for bit). The
+leaf products keep the BLAS library's own threads. Measured with `benchmark/threads.jl`
+(Julia `-t 4`, 4 OpenBLAS threads, Apple M1; raw results in
+`benchmark/results/threads-apple-m1.csv`):
+
+- The addition kernel alone (`dst = X₁₁ − X₂₂`) gains up to 20% with 4 tasks on blocks of
+  2048 and 4096 (one core already reaches about 30 GB/s), and nothing on 1024.
+- In `fastmul!` the effect is within ±6% at cut-offs 1024 and 2048 (Float64 N = 8192,
+  Strassen–Winograd: 0.80 → 0.79), and a loss of up to 33% at cut-off 512 for Float32,
+  where many short additions sit between BLAS calls whose threads are still spinning.
+
+So the default is `threads = 1`. Machines whose single core reaches a smaller share of the
+memory bandwidth may gain more; the script records both measurements for comparison.
+
 ## [Where the time goes](@id perf-overhead)
 
 `benchmark/overhead.jl` splits the time of `fastmul!` at N = 4096 (Float64, OpenBLAS) into
@@ -530,6 +547,7 @@ julia --project=benchmark benchmark/performance.jl --mkl --threads=default      
 julia --project=benchmark benchmark/bigfloat.jl                         # BigFloat, one process per case
 julia --project=benchmark benchmark/rings.jl                            # AbstractAlgebra/Nemo matrices, one process per case
 julia --project=benchmark benchmark/rings.jl --report                   # tables for the rings section
+julia --project=benchmark -t 4 benchmark/threads.jl                    # threaded block additions
 julia --project=benchmark benchmark/overhead.jl [--threads=default]
 julia --project=benchmark/gpu benchmark/gpu/metal.jl                    # Apple GPU (Metal), Float32 and Float16
 julia --project=benchmark benchmark/report.jl                           # tables from the CSVs

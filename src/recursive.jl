@@ -25,7 +25,7 @@ size and array type.
 
 Fields: `dims = (M, K, N)`; `programs[ℓ]`, the [`SchemeProgram`](@ref) applied at level `ℓ`;
 `levels[ℓ]`, the problem size `(M, K, N)` at level `ℓ`; `slots[ℓ]`, the workspace of level
-`ℓ`; `cutoff`. Below the last level, blocks are multiplied with `mul!`.
+`ℓ`; `cutoff`; `threads`, the number of tasks for the block additions. Below the last level, blocks are multiplied with `mul!`.
 """
 struct FastMulPlan{T,V}
     dims::NTuple{3,Int}
@@ -33,6 +33,7 @@ struct FastMulPlan{T,V}
     levels::Vector{NTuple{3,Int}}
     slots::Vector{NTuple{3,Vector{V}}}
     cutoff::Int
+    threads::Int
 end
 
 
@@ -68,7 +69,8 @@ _program(p::SchemeProgram{S}, ::Type{T}, cse) where {S,T} =
                         "element type is $T; pass the scheme instead"))
 
 """
-    plan_fastmul(scheme, T, M, K, N; cutoff, maxdepth = typemax(Int), cse = true)
+    plan_fastmul(scheme, T, M, K, N; cutoff, maxdepth = typemax(Int), cse = true,
+                 threads = 1)
     plan_fastmul(scheme, A, B; kwargs...)
 
 Plan the recursive product of an `M × K` by a `K × N` matrix with element type `T` (or of
@@ -89,6 +91,14 @@ The default cut-off comes from the performance study on an Apple M1 with OpenBLA
 thread otherwise, read when the plan is built; 64 for other element types. The best value
 depends on the machine and the BLAS library, so pass `cutoff` to tune it.
 `cse` is passed to [`SchemeProgram`](@ref).
+
+`threads` is the number of tasks for the block additions on the CPU: blocks of at least
+2^15 elements have their columns split over that many Julia threads (start Julia with
+`-t`). The leaf products use the BLAS library's own threads, set with
+`BLAS.set_num_threads`; the two never run at the same time. With threads the result is the
+same bit for bit, but those additions allocate a little. The default, 1, keeps `fastmul!`
+allocation-free; whether more threads pay depends on the machine's memory bandwidth per
+core (none on an Apple M1, see the Performance page).
 """
 function plan_fastmul(scheme, ::Type{T}, M::Integer, K::Integer, N::Integer;
                       kwargs...) where {T}
@@ -97,10 +107,11 @@ end
 
 function _plan_fastmul(scheme, proto::AbstractMatrix{T}, M::Integer, K::Integer, N::Integer;
                        cutoff::Integer = _default_cutoff(T), maxdepth::Integer = typemax(Int),
-                       cse::Bool = true) where {T}
+                       cse::Bool = true, threads::Integer = 1) where {T}
     min(M, K, N) >= 0 || throw(ArgumentError("sizes must be ≥ 0, got ($M, $K, $N)"))
     cutoff >= 1 || throw(ArgumentError("cutoff must be ≥ 1, got $cutoff"))
     maxdepth >= 0 || throw(ArgumentError("maxdepth must be ≥ 0, got $maxdepth"))
+    threads >= 1 || throw(ArgumentError("threads must be ≥ 1, got $threads"))
     schemes = scheme isa AbstractVector ? scheme : [scheme]
     isempty(schemes) && throw(ArgumentError("no scheme given"))
     cache = Dict{Int,SchemeProgram{T}}()
@@ -122,7 +133,8 @@ function _plan_fastmul(scheme, proto::AbstractMatrix{T}, M::Integer, K::Integer,
                       V[_slot(proto, a, b) for _ in 1:prog.nslots[3]]))
         dims = (a, k, b)
     end
-    return FastMulPlan{T,V}((Int(M), Int(K), Int(N)), programs, levels, slots, Int(cutoff))
+    return FastMulPlan{T,V}((Int(M), Int(K), Int(N)), programs, levels, slots, Int(cutoff),
+                            Int(threads))
 end
 
 function plan_fastmul(scheme, A::AbstractMatrix, B::AbstractMatrix; kwargs...)
@@ -148,7 +160,7 @@ function _fastmul_level!(C, A, B, α, β, plan::FastMulPlan, ℓ::Int)
     Md, Kd, Nd = M - M % n, K - K % m, N - N % p
     C1 = view(C, 1:Md, 1:Nd)
     run_program!(C1, view(A, 1:Md, 1:Kd), view(B, 1:Kd, 1:Nd), prog, plan.slots[ℓ], α, β;
-                 product! = _RecursiveProduct(plan, ℓ + 1))
+                 product! = _RecursiveProduct(plan, ℓ + 1), threads = plan.threads)
     # Peeling: the K strip as a rank-(K − Kd) update, then the bottom rows and right
     # columns of C in full.
     Kd < K && _leafmul!(C1, view(A, 1:Md, Kd+1:K), view(B, Kd+1:K, 1:Nd), α, true)
