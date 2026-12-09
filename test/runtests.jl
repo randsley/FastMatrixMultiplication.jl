@@ -495,4 +495,90 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         end
         @test_throws DimensionMismatch read_perminov(f)
     end
+    @testset "Perminov catalogue: index and downloads" begin
+        FMM = FastMatrixMultiplication
+        # The shipped index: a pinned commit, sorted entries, the classical small formats.
+        commit = perminov_commit()
+        @test occursin(r"^[0-9a-f]{40}$", commit)
+        all_entries = perminov_index()
+        @test length(all_entries) > 2000
+        @test issorted(all_entries, by = e -> (e.format, e.rank, e.ring, e.bytes, e.sha1, e.path))
+        @test all(e -> e.rank > 0 && e.bytes > 0 && length(e.sha1) == 40, all_entries)
+        @test any(e -> e.format == (2, 2, 2) && e.rank == 7, all_entries)
+        zt = perminov_index(ring = :ZT)
+        @test !isempty(zt) && all(e -> e.ring == :ZT, zt)
+        @test all(e -> e.ring in (:ZT, :Z), perminov_index(ring = :Z))
+        @test all(e -> e.rank <= 30, perminov_index(maxrank = 30))
+        @test isempty(perminov_index(format = (1, 1, 1)))
+        @test_throws ArgumentError perminov_index(ring = :R)
+        # Git's blob hash (checked against `git hash-object` for "hello\n").
+        @test FMM._git_blob_sha1(Vector{UInt8}("hello\n")) == "ce013625030ba8dba906f756967f9e9ca394464a"
+
+        # Downloads, offline: a file:// mirror of the test files, with an index made for it.
+        saved = FMM._INDEX[]
+        mktempdir() do dir
+            mirror, cache = joinpath(dir, "mirror"), joinpath(dir, "cache")
+            names = ["2x2x2_m7_ZT.json", "3x3x3_m23_c88_ZT.json", "2x4x4_m26_ZT.json",
+                     "2x3x7_m35_Q.json"]
+            lines = String[]
+            for f in names
+                data = read(joinpath(@__DIR__, "data", "perminov", f))
+                m = match(r"^(\d+)x(\d+)x(\d+)_m(\d+).*_(ZT|Z|Q)\.json$", f)
+                path = "schemes/test/$f"
+                mkpath(joinpath(mirror, "schemes", "test"))
+                write(joinpath(mirror, "schemes", "test", f), data)
+                push!(lines, join((m[1], m[2], m[3], m[4], m[5], length(data),
+                                   FMM._git_blob_sha1(data), path), '\t'))
+            end
+            # A ⟨2,2,2⟩ entry of rank 8 that is never downloaded (the rank-7 one is better),
+            # and a ⟨3,3,3⟩ entry whose file is missing from the mirror.
+            push!(lines, join(("2", "2", "2", "8", "ZT", "1", "0"^40, "schemes/test/none.json"), '\t'))
+            push!(lines, join(("4", "4", "4", "49", "ZT", "1", "0"^40, "schemes/test/missing.json"), '\t'))
+            idx = joinpath(dir, "index.tsv")
+            write(idx, "# commit $("ab"^20)\n" * join(lines, '\n') * "\n")
+            FMM._INDEX[] = FMM._read_index(idx)
+            url = "file://" * replace(mirror, '\\' => '/')
+            withenv("FMM_PERMINOV_URL" => url, "FMM_PERMINOV_CACHE" => cache) do
+                e = only(perminov_index(format = (3, 3, 3)))
+                @test perminov_path(e; download = false) === nothing
+                s = perminov_scheme(3, 3, 3)
+                @test s.format == (3, 3, 3) && rank(s) == 23 && isvalid_scheme(s)
+                local_path = perminov_path(e; download = false)
+                @test local_path == joinpath(cache, "ab"^20, "schemes", "test", "3x3x3_m23_c88_ZT.json")
+                @test isfile(local_path)
+                # From the cache: works with the mirror gone.
+                rm(joinpath(mirror, "schemes", "test", "3x3x3_m23_c88_ZT.json"))
+                @test rank(perminov_scheme(3, 3, 3)) == 23
+                # Smallest rank wins; ring restricts.
+                @test rank(perminov_scheme(2, 2, 2)) == 7
+                @test rank(perminov_scheme(2, 3, 7; ring = :Q)) == 35
+                @test_throws ArgumentError perminov_scheme(2, 3, 7; ring = :Z)
+                @test_throws ArgumentError perminov_scheme(2, 2, 2; rank = 6)
+                @test_throws ArgumentError perminov_scheme(7, 7, 7)
+                # Type of the coefficients is passed on.
+                @test eltype(perminov_scheme(2, 4, 4; T = Rational{BigInt}).U) == Rational{BigInt}
+                # A missing file: an error, nothing cached, no temporary files left.
+                @test_throws ErrorException perminov_scheme(4, 4, 4)
+                cachedir = joinpath(cache, "ab"^20, "schemes", "test")
+                @test !isfile(joinpath(cachedir, "missing.json"))
+                # A file that does not match its hash: an error, and nothing cached.
+                write(joinpath(mirror, "schemes", "test", "2x4x4_m26_ZT.json"), "{}")
+                rm(joinpath(cachedir, "2x4x4_m26_ZT.json"))
+                @test_throws ErrorException perminov_scheme(2, 4, 4)
+                @test !isfile(joinpath(cachedir, "2x4x4_m26_ZT.json"))
+                @test sort(readdir(cachedir)) ==
+                      ["2x2x2_m7_ZT.json", "2x3x7_m35_Q.json", "3x3x3_m23_c88_ZT.json"]
+            end
+        end
+        FMM._INDEX[] = saved
+        # Real downloads only on request (network).
+        if get(ENV, "FMM_NETWORK_TESTS", "") == "1"
+            mktempdir() do cache
+                withenv("FMM_PERMINOV_CACHE" => cache) do
+                    s = perminov_scheme(3, 3, 3; ring = :ZT)
+                    @test rank(s) == 23 && isvalid_scheme(s)
+                end
+            end
+        end
+    end
 end

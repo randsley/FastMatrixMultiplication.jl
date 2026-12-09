@@ -64,6 +64,34 @@ Both readers verify every scheme they return, so a wrong reading of a convention
 loudly instead of producing a scheme that computes the wrong product. The tests check this
 by writing schemes in deliberately wrong conventions.
 
+## Perminov's catalogue, downloaded on demand
+
+The catalogue holds thousands of schemes, about 4 GB with its Maple and Matlab copies, so
+the package does not ship them. It ships an index (format, rank, coefficient ring, size and
+git hash) of the 2319 full-format JSON files under `schemes/results/` and `schemes/known/`
+at one pinned commit of github.com/dronperminov/FastMatrixMultiplication ([`perminov_commit`](@ref)).
+`schemes/known/` holds schemes found by others and gathered there (AlphaTensor among them);
+each file names its source folder in its `path`.
+
+```julia
+julia> perminov_index(format = (4, 4, 4))          # what is available, nothing downloaded
+
+julia> s = perminov_scheme(5, 5, 5)                 # smallest rank, any coefficients
+julia> s = perminov_scheme(3, 3, 3; ring = :ZT)     # coefficients in {−1, 0, 1} only
+```
+
+[`perminov_scheme`](@ref) downloads one file (kilobytes to a few MB) from
+raw.githubusercontent.com at the pinned commit, checks it against the git hash in the index,
+keeps it in a Scratch.jl space of the package (removed by `Pkg.gc()` once the package is
+uninstalled), then reads it with [`read_perminov`](@ref), which verifies it. Later calls
+use the cached file, also offline. A file that does not match its hash is refused and not
+cached. The catalogue is under the MIT licence; its schemes are credited to Perminov and
+to the authors named in its README for the `known/` folders.
+
+Files in the addition-reduced format (`_reduced.json`, and the folders that store `u_fresh`
+and so on) and schemes over GF(2) are not in the index. `scripts/perminov_index.jl` regenerates
+the index at a newer commit.
+
 ## Composing schemes
 
 [`kron`](@ref Base.kron(::BilinearScheme, ::BilinearScheme))`(s1, s2)` is the tensor

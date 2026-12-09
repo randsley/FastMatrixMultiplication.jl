@@ -1,11 +1,14 @@
 name = "FastMatrixMultiplication"
 uuid = "b6098d4f-00fe-4887-92b0-78c4282cac97"
-authors = ["Nigel Randsley"]
 version = "0.1.0"
+authors = ["Nigel Randsley"]
 
 [deps]
+Downloads = "f43a241f-c20a-4ad4-852c-f6b1247861c6"
 JSON = "682c06a0-de6a-54ab-a142-c8b1cf79cde6"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+SHA = "ea8e919c-243c-51af-8825-aaa63cd721ce"
+Scratch = "6c6a2e73-6563-6170-7368-637461726353"
 
 [weakdeps]
 AbstractAlgebra = "c3fe647b-3220-5bb0-a1ea-a7954cac585d"
@@ -15,6 +18,9 @@ FastMatrixMultiplicationAbstractAlgebraExt = "AbstractAlgebra"
 
 [compat]
 AbstractAlgebra = "0.52"
+Downloads = "1"
 JSON = "1"
 LinearAlgebra = "1"
+SHA = "0.7"
+Scratch = "1"
 julia = "1.10"
