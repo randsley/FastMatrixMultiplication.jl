@@ -375,11 +375,22 @@ function _block(X, idx, rows, h, w)
     return view(X, (i-1)*h+1:i*h, (j-1)*w+1:j*w)
 end
 
+# Arrays in CPU memory: a `Array`, or a view of one. Anything else (a GPU array or a view of
+# one) must not be indexed element by element or passed to CPU BLAS.
+# Decided from the type alone, so the compiler removes the check (Julia 1.10 did not fold a
+# version that called `parent`, and allocated on every leaf product).
+_oncpu(::Type{<:Array}) = true
+_oncpu(::Type{<:SubArray{<:Any,<:Any,P}}) where {P} = _oncpu(P)
+_oncpu(::Type) = false
+@inline _oncpu(x) = _oncpu(typeof(x))
+
 # dst ← Σ coefs[t] ⋅ operand(srcs[t]), where an operand is a block of X (h × w blocks, `rows`
-# block rows) or a slot. One column at a time, so each column of dst stays in cache while
-# every term is added: one write of dst, one read of each source. Branching on the operand
-# kind keeps each inner loop on one concrete array type, with no allocation.
+# block rows) or a slot. On the CPU: one column at a time, so each column of dst stays in
+# cache while every term is added: one write of dst, one read of each source. Branching on
+# the operand kind keeps each inner loop on one concrete array type, with no allocation.
+# Elsewhere (GPU arrays): one fused broadcast over all the terms, a single kernel.
 function _combine!(dst, X, rows, h, w, slots, srcs, coefs)
+    _oncpu(dst) || return _combine_broadcast!(dst, X, rows, h, w, slots, srcs, coefs)
     for j in axes(dst, 2)
         for t in eachindex(srcs)
             o, c = srcs[t], coefs[t]
@@ -390,6 +401,17 @@ function _combine!(dst, X, rows, h, w, slots, srcs, coefs)
             end
         end
     end
+    return dst
+end
+
+function _combine_broadcast!(dst, X, rows, h, w, slots, srcs, coefs)
+    term(t) = Broadcast.broadcasted(*, coefs[t],
+                                    srcs[t] > 0 ? _block(X, srcs[t], rows, h, w) : slots[-srcs[t]])
+    bc = term(1)
+    for t in 2:length(srcs)
+        bc = Broadcast.broadcasted(+, bc, term(t))
+    end
+    Broadcast.materialize!(dst, bc)
     return dst
 end
 
@@ -425,6 +447,9 @@ end
 _leafmul!(D, X, Y, α, β) = mul!(D, X, Y, α, β)
 function _leafmul!(D::StridedMatrix{T}, X::StridedMatrix{T}, Y::StridedMatrix{T}, α,
                    β) where {T<:LinearAlgebra.BlasFloat}
+    # GPU arrays are `DenseArray`s too, so their views are `StridedMatrix`: only arrays in
+    # CPU memory go to BLAS (the check is resolved at compile time).
+    (_oncpu(D) && _oncpu(X) && _oncpu(Y)) || return mul!(D, X, Y, α, β)
     return BLAS.gemm!('N', 'N', convert(T, α), X, Y, convert(T, β), D)
 end
 

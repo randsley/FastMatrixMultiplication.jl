@@ -49,7 +49,8 @@ end
 function fastmul!(C::AbstractMatrix, A::AbstractMatrix, B::AbstractMatrix, α = true,
                   β = false; scheme = strassen_winograd(), kwargs...)
     _check_sizes(C, A, B)
-    plan = plan_fastmul(scheme, eltype(C), size(A, 1), size(A, 2), size(B, 2); kwargs...)
+    plan = _plan_fastmul(scheme, similar(C, eltype(C), 0, 0), size(A, 1), size(A, 2), size(B, 2);
+                         kwargs...)
     return fastmul!(C, A, B, plan, α, β)
 end
 

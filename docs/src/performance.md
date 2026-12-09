@@ -19,11 +19,15 @@ On an Apple M1, square matrices:
 | Float64, Apple Accelerate | N = 4096 (0.93)¹ | 0.85 at N = 8192 | 1024 |
 | Float32, Apple Accelerate | never up to N = 8192 (1.01 at best) | – | – |
 | BigFloat (generic `mul!`) | N = 128 (0.97)² | see [BigFloat](@ref perf-bigfloat) | 64 |
+| Float32, M1 GPU (Metal) | N = 16384 (0.83–0.88)³ | 0.83 at N = 16384 | 4096 |
+| Float16, M1 GPU (Metal) | N = 16384 (0.46–0.48)³ | see [GPU](@ref perf-gpu) | 2048 |
 
 ¹ It is also 0.96 at N = 2048 but 1.01 at N = 3000: Accelerate's own speed varies with
 the size (233–342 GFLOP/s here), which makes its cross-over ragged.
 ² Within the 3% treated here as noise; the clear gain at N = 256 is mostly from blocking,
 not from the scheme (see below).
+³ Two runs; GPU timings varied by about 5% between runs. For Float16 at N = 8192 the
+apparent gain (0.37) is all blocking: Metal's own `mul!` slows down at that size.
 
 - **Strassen–Winograd is the best scheme throughout this range.** The ⟨4,4,4⟩:48 scheme
   `dps48(:accurate_261)` (one level, then Strassen–Winograd below it) catches up with it at
@@ -193,6 +197,75 @@ with two levels, close to the 49/64 ≈ 0.77 of the multiplications it keeps. Th
 0.38 against plain `mul!`, is the fair measure of what the scheme saves; the rest is
 `mul!`'s own slowdown on large generic matrices.
 
+## [GPU (Apple M1, Metal)](@id perf-gpu)
+
+`fastmul!` runs on GPU arrays with no GPU-specific code in the package: a plan built from
+GPU arrays (`plan_fastmul(scheme, A, B)` with `A`, `B` Metal.jl `MtlArray`s or CUDA.jl
+`CuArray`s) keeps its workspace on the GPU, combines blocks with broadcasts (one fused
+kernel per combination) and uses the array type's own `mul!` at the leaves, here Metal
+Performance Shaders (MPS). The tests run this path with JLArrays.jl, GPUArrays' reference
+array type. It does **not** fuse the block additions into the matrix-multiplication kernel,
+which is what fast Strassen implementations on GPUs do (below).
+
+Setup: the M1's 8-core GPU, Metal.jl 1.13, Julia 1.13.3. Apple GPUs have no Float64, so
+Float32 and Float16. Every timed run ends with `Metal.synchronize()`. Errors are
+normwise, in units of `eps(T)`, against a Float64 product on the CPU. Script:
+`benchmark/gpu/metal.jl` (its own environment, so the CPU benchmarks never load Metal.jl);
+raw results in `benchmark/results/apple-m1-metal.csv` and `apple-m1-metal-control.csv`.
+
+### Float32
+
+| N | MPS `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+|---|---|---|---|---|---|---|
+| 1024 | 1760 | 1.62 (512, 1) | 1.66 (512, 1) | 5.12 (256, 1) | 5.12 (256, 1) | 1.80 (512, 1) |
+| 2048 | 1865 | 1.24 (1024, 1) | 1.26 (1024, 1) | 2.53 (256, 1) | 2.57 (512, 1) | 1.30 (1024, 1) |
+| 4096 | 1800 | 1.04 (2048, 1) | 1.06 (2048, 1) | 1.61 (512, 1) | 1.61 (1024, 1) | 1.09 (2048, 1) |
+| 8192 | 1862 | 0.99 (4096, 1) | 1.01 (4096, 1) | 1.24 (1024, 1) | 1.27 (2048, 1) | 1.01 (4096, 1) |
+| 16384 | 1746–1767 | **0.83–0.88 (4096, 2)** | – | – | – | **0.91 (4096, 2)** |
+
+At N = 16384 the classical ⟨2,2,2⟩ control (same blocks, no fast arithmetic) takes 0.95
+of the time of `mul!` with two levels, so of Strassen–Winograd's gain most comes from the
+scheme: 0.88 / 0.95 ≈ 0.92 of the control, against 49/64 ≈ 0.77 of the multiplications.
+The difference is the cost of the unfused additions. Errors: 0.15 eps for MPS `mul!`;
+0.28 eps for one level of Strassen–Winograd, 0.53 for two, 3.5 for five.
+
+### Float16
+
+| N | MPS `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+|---|---|---|---|---|---|---|
+| 1024 | 1889 | 1.47 (512, 1) | 1.59 (512, 1) | 4.51 (256, 1) | 4.53 (256, 1) | 1.63 (512, 1) |
+| 2048 | 2339 | 1.20 (1024, 1) | 1.28 (1024, 1) | 2.47 (256, 1) | 2.46 (512, 1) | 1.29 (1024, 1) |
+| 4096 | 2441 | 1.02 (2048, 1) | 1.06 (2048, 1) | 1.72 (512, 1) | 1.68 (1024, 1) | 1.06 (2048, 1) |
+| 8192 | 922–945 | 0.37–0.41 (2048, 2) | 0.39 (2048, 2) | 0.43 (1024, 1) | 0.43 (2048, 1) | 0.39–0.40 (2048, 2) |
+| 16384 | 1248–1261 | 0.46–0.48 (2048, 3) | – | – | – | 0.51 (2048, 3) |
+
+MPS's own Float16 `mul!` slows from about 2.4 to 0.9–1.3 TFLOP/s above N = 4096, and any
+blocking avoids that. The control shows how much: at N = 8192 the classical ⟨2,2,2⟩
+control is as fast as Strassen–Winograd (0.39 of `mul!`), so the scheme gains nothing
+there; at N = 16384 the control takes 0.73 and Strassen–Winograd 0.475, so the scheme
+itself takes 0.65 of the control's time with three levels (0.67 of the multiplications).
+The errors of MPS's Float16 `mul!` are 0.01 eps(Float16), which suggests it accumulates in
+higher precision (not checked); Strassen–Winograd's additions are done in Float16 and
+reach 0.56 eps at five levels.
+
+### Reading these results
+
+- On this GPU, with unfused additions, Strassen–Winograd pays off only at N = 16384 for
+  Float32, and the cut-off must be large (2048–4096, one or two levels). There is no
+  default GPU cut-off: pass `cutoff` (4096 for Float32 on this machine).
+- The GPU makes the products so fast that the memory-bound block additions dominate, as
+  the CPU study found with more threads. The published GPU implementations that beat the
+  vendor libraries write their own kernels to cut that memory traffic: Li, Ranka and Sahni
+  [Li2011](@cite) on early NVIDIA GPUs, and, fusing the additions into the
+  multiplication kernel, the SubCuber compiler for CUDA [Jangda2026](@cite) and DropSW on
+  Apple M1 Pro and M4 Pro GPUs in FP16/BF16 [Andersen2026](@cite), which reports a
+  cross-over near N = 2000–2500. This package does not write GPU kernels; its GPU support is meant for
+  correctness on GPU arrays and for exact or generic types, not to compete with those.
+- On Julia 1.10, loading GPUArrays (as CUDA.jl, Metal.jl and JLArrays.jl do) makes
+  LinearAlgebra's `BLAS.gemm!` on views allocate 64 bytes per call, so `fastmul!` on CPU
+  arrays then allocates 64 bytes per leaf product instead of none. Julia 1.13 is not
+  affected.
+
 ## [Where the time goes](@id perf-overhead)
 
 `benchmark/overhead.jl` splits the time of `fastmul!` at N = 4096 (Float64, OpenBLAS) into
@@ -223,6 +296,7 @@ julia --project=benchmark benchmark/performance.jl --accelerate --threads=defaul
 julia --project=benchmark benchmark/performance.jl --mkl --threads=default          # x86-64
 julia --project=benchmark benchmark/bigfloat.jl                         # BigFloat, one process per case
 julia --project=benchmark benchmark/overhead.jl [--threads=default]
+julia --project=benchmark/gpu benchmark/gpu/metal.jl                    # Apple GPU (Metal), Float32 and Float16
 julia --project=benchmark benchmark/report.jl                           # tables from the CSVs
 ```
 

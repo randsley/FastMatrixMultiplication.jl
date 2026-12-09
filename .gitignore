@@ -6,6 +6,7 @@
 /docs/build/
 /test/Manifest*.toml
 /benchmark/Manifest*.toml
+/benchmark/gpu/Manifest*.toml
 .CondaPkg/
 .DS_Store
 /docs/src/examples/

@@ -399,6 +399,13 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         @test_throws ArgumentError plan_fastmul(BilinearScheme[], A, B)
         @test_throws ArgumentError plan_fastmul(strassen(), A, B; cutoff = 0)
     end
+    @testset "fastmul on GPU-style arrays (JLArrays, separate process)" begin
+        # In its own process: on Julia 1.10, loading GPUArrays makes BLAS.gemm! on views
+        # allocate 64 bytes per call (not on 1.13), which would break the zero-allocation
+        # tests above. The tests themselves are in gpuarrays.jl.
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(joinpath(@__DIR__, "gpuarrays.jl"))`
+        @test success(pipeline(cmd; stdout, stderr))
+    end
     @testset "read_perminov" begin
         datadir = joinpath(@__DIR__, "data", "perminov")
         # Catalogue files (see test/data/perminov/SOURCES.md): format and rank from the name.
