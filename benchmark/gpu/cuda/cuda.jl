@@ -38,8 +38,15 @@ const SCHEMES = [("Strassen–Winograd", strassen_winograd()),
                  # so any gain it shows comes from blocking (only run when asked for).
                  ("classical 2x2x2 (control)", classical_scheme(2, 2, 2))]
 
-function besttime(f; mintime = 1.0, minruns = 3, maxruns = 15)
-    f(); CUDA.synchronize()
+# Before timing, run f for at least `warmup` seconds: a laptop GPU raises its clocks only
+# under sustained load, and 15 runs of a 2 ms product are not enough (first run, 2026-12-09:
+# mul! at N = 2048 timed slower than a fastmul! that calls it seven times on bigger blocks).
+function besttime(f; warmup = 0.5, mintime = 1.0, minruns = 3, maxruns = 200)
+    t0 = time()
+    while true
+        f(); CUDA.synchronize()
+        time() - t0 >= warmup && break
+    end
     ts = Float64[]
     while length(ts) < minruns || (sum(ts) < mintime && length(ts) < maxruns)
         push!(ts, @elapsed (f(); CUDA.synchronize()))
