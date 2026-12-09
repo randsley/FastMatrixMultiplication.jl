@@ -369,6 +369,21 @@ function Base.show(io::IO, p::SchemeProgram{T}) where {T}
           p.nslots[1], " + ", p.nslots[2], " + ", p.nslots[3], " slots")
 end
 
+# The same program with every coefficient mapped by `f` to type `E`. Used for rings whose
+# elements need their parent to be built (AbstractAlgebra/Nemo), where `convert(E, c)` does
+# not exist: the extension compiles the program over Rational{BigInt} and maps it here.
+_mapop(f, o::CombineOp, ::Type{E}) where {E} =
+    CombineOp{E}(o.side, o.slot, o.srcs, E[f(c) for c in o.coefs])
+_mapop(f, o::MultiplyOp, ::Type{E}) where {E} =
+    MultiplyOp{E}(o.a, o.b, f(o.alpha), o.dest, o.overwrite)
+_mapop(f, o::AccumulateOp, ::Type{E}) where {E} =
+    AccumulateOp{E}(o.src, o.dest, f(o.coef), o.overwrite)
+_mapcoefs(f, p::SchemeProgram, ::Type{E}) where {E} =
+    SchemeProgram{E}(p.name, p.format, _ProgramOp{E}[_mapop(f, o, E) for o in p.ops], p.nslots)
+
+# Program for the ring `R` (an AbstractAlgebra ring); methods in the AbstractAlgebra extension.
+function _ringprogram end
+
 # Block `idx` (column-major block index) of X split into `rows` block rows of size h × w.
 function _block(X, idx, rows, h, w)
     i, j = _blockindex(idx, rows)

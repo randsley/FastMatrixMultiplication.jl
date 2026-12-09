@@ -406,6 +406,12 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(joinpath(@__DIR__, "gpuarrays.jl"))`
         @test success(pipeline(cmd; stdout, stderr))
     end
+    @testset "AbstractAlgebra and Nemo matrices (extension, separate process)" begin
+        # In its own process for the same reason as the GPU tests: loading Nemo must not
+        # change the allocation tests above. The tests are in abstractalgebra.jl.
+        cmd = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) $(joinpath(@__DIR__, "abstractalgebra.jl"))`
+        @test success(pipeline(cmd; stdout, stderr))
+    end
     @testset "read_perminov" begin
         datadir = joinpath(@__DIR__, "data", "perminov")
         # Catalogue files (see test/data/perminov/SOURCES.md): format and rank from the name.
