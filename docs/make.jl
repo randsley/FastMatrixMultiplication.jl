@@ -20,6 +20,7 @@ makedocs(;
         "Schemes" => "schemes.md",
         "Numerical accuracy" => "accuracy.md",
         "Performance" => "performance.md",
+        "Rings (AbstractAlgebra, Nemo)" => "rings.md",
         "API" => "api.md",
         "References" => "references.md",
     ],

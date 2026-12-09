@@ -6,6 +6,9 @@ using FastMatrixMultiplication
 using FastMatrixMultiplication: CombineOp, MultiplyOp, AccumulateOp, _ringprogram
 import AbstractAlgebra
 using Nemo
+using Aqua
+const HAS_JET = Base.find_package("JET") !== nothing    # absent on Julia nightly in CI
+HAS_JET && using JET
 
 const FMM = FastMatrixMultiplication
 FMM_slot(R) = (M = AbstractAlgebra.matrix(R, [R(rand(-5:5)) for _ in 1:2, _ in 1:2]); view(M, 1:2, 1:2))
@@ -17,7 +20,19 @@ structure(o::MultiplyOp) = (:multiply, o.a, o.b, o.dest, o.overwrite)
 structure(o::AccumulateOp) = (:accumulate, o.src, o.dest, o.overwrite)
 
 @testset "AbstractAlgebra extension" begin
-    @test Base.get_extension(FMM, :FastMatrixMultiplicationAbstractAlgebraExt) !== nothing
+    EXT = Base.get_extension(FMM, :FastMatrixMultiplicationAbstractAlgebraExt)
+    @test EXT !== nothing
+
+    @testset "code quality with the extension loaded" begin
+        # The main suite never loads the extension, so its Aqua and JET runs do not see it.
+        @test isempty(Test.detect_ambiguities(EXT, FMM; recursive = true))
+        # The extension adds methods to the package's own functions for AbstractAlgebra
+        # types; anything else (a method of an AbstractAlgebra or Base function on
+        # AbstractAlgebra types) would be piracy.
+        Aqua.test_piracies(EXT; treat_as_own = [FMM.plan_fastmul, FMM.fastmul, FMM.fastmul!,
+                                                FMM._ringprogram, FMM._combine!,
+                                                FMM._accumulate!, FMM._leafmul!])
+    end
 
     Qx, x = QQ["x"]
     K, a = number_field(x^3 - 2, "a")
@@ -133,6 +148,19 @@ structure(o::AccumulateOp) = (:accumulate, o.src, o.dest, o.overwrite)
         @test_throws ArgumentError fastmul(mat(ZZ, 8, 8), mat(ZZ, 8, 8); scheme = dps48(),
                                            cutoff = 1)
         @test_throws ArgumentError plan_fastmul(strassen(), A, B; cutoff = 0)
+    end
+
+    @testset "static analysis (JET) of the extension's entry points" begin
+        if HAS_JET
+            for R in (ZZ, Native.GF(7), K, AbstractAlgebra.QQ)
+                A, B = mat(R, 6, 6), mat(R, 6, 6)
+                JET.@test_call target_modules = (FMM, EXT) fastmul(A, B; cutoff = 1)
+                plan = plan_fastmul(strassen_winograd(), A, B; cutoff = 1)
+                JET.@test_call target_modules = (FMM, EXT) fastmul!(deepcopy(A), A, B, plan, 2, 1)
+            end
+        else
+            @test_skip "JET not installed"
+        end
     end
 
     @testset "a combination that reads its own slot" begin
