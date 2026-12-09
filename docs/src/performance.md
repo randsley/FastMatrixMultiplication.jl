@@ -23,6 +23,9 @@ On an Apple M1, square matrices:
 | BigFloat (generic `mul!`) | N = 128 (0.97)² | see [BigFloat](@ref perf-bigfloat) | 64 |
 | Float32, M1 GPU (Metal) | N = 16384 (0.83–0.88)³ | 0.83 at N = 16384 | 4096 |
 | Float16, M1 GPU (Metal) | N = 16384 (0.46–0.48)³ | see [GPU](@ref perf-gpu) | 2048 |
+| Number field ℚ(∛2), AbstractAlgebra | N = 64 (0.87) | 0.48 at N = 256 (control 0.73) | 16 |
+| GF(p), AbstractAlgebra (generic) | N = 128 (0.89) | 0.59 at N = 512 | 32 |
+| Nemo `ZZMatrix`, `fpMatrix` (FLINT) | never up to N = 1024 | – | – |
 
 ¹ It is also 0.96 at N = 2048 but 1.01 at N = 3000: Accelerate's own speed varies with
 the size (233–342 GFLOP/s here), which makes its cross-over ragged.
@@ -271,6 +274,88 @@ reach 0.56 eps at five levels.
   arrays then allocates 64 bytes per leaf product instead of none. Julia 1.13 is not
   affected.
 
+## [Matrices over rings (AbstractAlgebra, Nemo)](@id perf-rings)
+
+`fastmul` on AbstractAlgebra and Nemo matrices (see [Matrices over rings](rings.md)),
+against the ring's own product (`*`, classical for generic matrices, FLINT's for Nemo's
+`ZZMatrix` and `fpMatrix`) and against AbstractAlgebra's generic Strassen
+(`AbstractAlgebra.Strassen.mul!`), which was given the same cut-offs. Apple M1, Julia
+1.13.3, Nemo 0.58.0, AbstractAlgebra 0.52.0. Entries are random: number-field and
+polynomial coefficients in −9…9, field elements uniform.
+
+Ring elements allocate, so, as for BigFloat, every case ran in its own process
+(`benchmark/rings.jl`) with `GC.gc()` before every run. Each time is divided by the median,
+over all processes for that ring and size, of the ring's own product (one process timed it
+20% slow). In brackets: the best cut-off tried (16, 32, 64 for generic matrices; 64, 128,
+256 for FLINT) and the number of levels. Raw results: `benchmark/results/rings-apple-m1.csv`.
+
+- **Over number fields and polynomial rings**, where an element product is expensive,
+  Strassen–Winograd gains as it does for BigFloat: 0.70–0.77 at N = 128, and 0.48 over
+  ℚ(∛2) at N = 256. There the ring's own product slows down (the control, with the same
+  blocks and no fast arithmetic, is at 0.73), so the fair measure is against the control at
+  the same cut-off: 0.51 / 0.73 ≈ 0.70 for three levels, against (7/8)³ ≈ 0.67. It is as
+  fast as or faster than `AbstractAlgebra.Strassen` at its best cut-off (0.48 against 0.56
+  at N = 256).
+- **Over AbstractAlgebra's GF(p)**, whose elements are cheap, `AbstractAlgebra.Strassen` is
+  5–10% faster (0.54 against 0.59 at N = 512). Most of our time is in the leaf products, and
+  multiplying blocks that are views costs about 5% more per product than multiplying
+  ordinary matrices, which `AbstractAlgebra.Strassen` uses for its temporaries.
+- **The ⟨4,4,4⟩:48 scheme does not pay here.** Over ℚ-based rings its coefficients 1/2 and
+  1/4 put fractions into the combined blocks, so the elements grow and every later product
+  costs more (0.99–1.85). Over GF(p), where elements keep their size, it ties with
+  Strassen–Winograd (0.60 at N = 512).
+- **Over FLINT's own matrix types, use FLINT.** FLINT multiplies `ZZMatrix` and `fpMatrix`
+  with fast methods of its own, and every recursive scheme on top of it is slower: about
+  1.0 at N = 256 for GF(p), and 2–4.5 times slower otherwise, for `AbstractAlgebra.Strassen`
+  too.
+- Sharing common subexpressions helps by 0–3%.
+
+### Number field ℚ(∛2) (degree 3)
+
+| N | ring's `*` (s) | `AbstractAlgebra.Strassen` | Strassen–Winograd | SW, no sharing | Strassen | 48 + SW | classical ⟨2,2,2⟩ (control) |
+|---|---|---|---|---|---|---|---|
+| 64 | 0.0206 | **0.91 (16, 2)** | **0.87 (16, 2)** | **0.90 (16, 2)** | **0.89 (16, 2)** | 1.84 (16, 1) | 1.04 (32, 1) |
+| 128 | 0.171 | **0.80 (32, 2)** | **0.75 (16, 3)** | **0.78 (16, 3)** | **0.78 (16, 3)** | 1.56 (16, 2) | 1.00 (32, 2) |
+| 256 | 1.89 | **0.56 (32, 3)** | **0.48 (16, 4)** | **0.50 (16, 4)** | **0.50 (16, 4)** | 0.99 (16, 3) | **0.73 (32, 3)** |
+
+### Number field ℚ(2^(1/8)) (degree 8)
+
+| N | ring's `*` (s) | `AbstractAlgebra.Strassen` | Strassen–Winograd | SW, no sharing | Strassen | 48 + SW | classical ⟨2,2,2⟩ (control) |
+|---|---|---|---|---|---|---|---|
+| 64 | 0.042 | **0.86 (16, 2)** | **0.88 (16, 2)** | **0.89 (16, 2)** | **0.87 (16, 2)** | 1.44 (16, 1) | 1.04 (32, 1) |
+| 128 | 0.335 | **0.79 (32, 2)** | **0.77 (16, 3)** | **0.79 (16, 3)** | **0.79 (16, 3)** | 1.25 (16, 2) | 1.02 (32, 2) |
+
+### Polynomials ℤ[y] of degree 8 (generic)
+
+| N | ring's `*` (s) | `AbstractAlgebra.Strassen` | Strassen–Winograd | SW, no sharing | Strassen | classical ⟨2,2,2⟩ (control) |
+|---|---|---|---|---|---|---|
+| 64 | 0.0393 | **0.82 (16, 2)** | **0.82 (16, 2)** | **0.84 (16, 2)** | **0.82 (16, 2)** | 0.99 (16, 2) |
+| 128 | 0.326 | **0.71 (16, 3)** | **0.70 (16, 3)** | **0.73 (16, 3)** | **0.71 (16, 3)** | **0.96 (16, 3)** |
+
+### GF(p), p = 2³¹ − 1, AbstractAlgebra (generic)
+
+| N | ring's `*` (s) | `AbstractAlgebra.Strassen` | Strassen–Winograd | SW, no sharing | Strassen | 48 + SW | classical ⟨2,2,2⟩ (control) |
+|---|---|---|---|---|---|---|---|
+| 128 | 0.0139 | **0.82 (16, 3)** | **0.89 (32, 2)** | **0.91 (32, 2)** | **0.89 (32, 2)** | 1.01 (32, 1) | 1.06 (64, 1) |
+| 256 | 0.117 | **0.69 (16, 4)** | **0.76 (32, 3)** | **0.78 (32, 3)** | **0.76 (32, 3)** | **0.81 (32, 2)** | 1.05 (64, 2) |
+| 512 | 1.07 | **0.54 (16, 5)** | **0.60 (32, 4)** | **0.60 (32, 4)** | **0.59 (32, 4)** | **0.60 (32, 3)** | 1.02 (32, 4) |
+
+### Integers, Nemo `ZZMatrix` (FLINT)
+
+| N | ring's `*` (s) | `AbstractAlgebra.Strassen` | Strassen–Winograd | SW, no sharing | Strassen | classical ⟨2,2,2⟩ (control) |
+|---|---|---|---|---|---|---|
+| 256 | 0.000645 | 2.08 (128, 1) | 2.58 (128, 1) | 2.83 (128, 1) | 2.72 (128, 1) | 2.00 (128, 1) |
+| 512 | 0.00318 | 1.69 (256, 1) | 2.07 (256, 1) | 2.26 (256, 1) | 2.20 (256, 1) | 1.67 (256, 1) |
+| 1024 | 0.0162 | 2.77 (256, 2) | 3.53 (256, 2) | 3.94 (256, 2) | 3.78 (256, 2) | 2.98 (256, 2) |
+
+### GF(p), p = 2³¹ − 1, Nemo `fpMatrix` (FLINT)
+
+| N | ring's `*` (s) | `AbstractAlgebra.Strassen` | Strassen–Winograd | SW, no sharing | Strassen | 48 + SW | classical ⟨2,2,2⟩ (control) |
+|---|---|---|---|---|---|---|---|
+| 256 | 0.00637 | 0.99 (64, 2) | 1.03 (128, 1) | 1.05 (128, 1) | 1.05 (128, 1) | 1.24 (64, 1) | 1.12 (128, 1) |
+| 512 | 0.0154 | 2.90 (64, 3) | 3.00 (256, 1) | 2.99 (256, 1) | 2.99 (256, 1) | 3.35 (128, 1) | 3.35 (256, 1) |
+| 1024 | 0.0757 | 4.21 (64, 4) | 4.33 (256, 2) | 4.38 (256, 2) | 4.38 (256, 2) | 4.54 (256, 1) | 5.48 (256, 2) |
+
 ## [Second machine: AMD Ryzen 9 5900HX, Windows](@id perf-znver3)
 
 - AMD Ryzen 9 5900HX (Zen 3, `znver3`), 8 cores and 16 hardware threads, 32 GB DDR4-3200;
@@ -443,6 +528,8 @@ julia --project=benchmark benchmark/performance.jl --threads=default    # OpenBL
 julia --project=benchmark benchmark/performance.jl --accelerate --threads=default   # macOS
 julia --project=benchmark benchmark/performance.jl --mkl --threads=default          # x86-64
 julia --project=benchmark benchmark/bigfloat.jl                         # BigFloat, one process per case
+julia --project=benchmark benchmark/rings.jl                            # AbstractAlgebra/Nemo matrices, one process per case
+julia --project=benchmark benchmark/rings.jl --report                   # tables for the rings section
 julia --project=benchmark benchmark/overhead.jl [--threads=default]
 julia --project=benchmark/gpu benchmark/gpu/metal.jl                    # Apple GPU (Metal), Float32 and Float16
 julia --project=benchmark benchmark/report.jl                           # tables from the CSVs

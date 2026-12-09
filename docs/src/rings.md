@@ -52,12 +52,20 @@ ERROR: ArgumentError: scheme "DPS 4x4x4:48 rational" has the coefficient 1//2, b
   them to be slower than FLINT's own `*`.
 - **Generic matrices** (over number fields, polynomial rings, residue rings, and every ring
   without a FLINT matrix type): AbstractAlgebra multiplies these classically, and an element
-  product is expensive compared with the loop around it. That is the case where a scheme can
-  pay, as for [BigFloat](@ref perf-bigfloat). Measurements are being made and will be added
-  to the [Performance](performance.md) page.
+  product is expensive compared with the loop around it. That is the case where a scheme
+  pays, as for [BigFloat](@ref perf-bigfloat). On an Apple M1, Strassen–Winograd took 0.70–0.77
+  of the time of `*` at N = 128 over number fields and ℤ[y], 0.48 over ℚ(∛2) at N = 256, and
+  0.59 over AbstractAlgebra's GF(p) at N = 512 (see [Matrices over rings](@ref perf-rings)).
 
 AbstractAlgebra has its own generic Strassen (`AbstractAlgebra.Strassen.mul!`, default
-cut-off 1500), which is the baseline for generic matrices besides classical `*`.
+cut-off 1500, so pass a smaller `cutoff`). With the cut-off tuned it is as fast as `fastmul`
+within a few per cent over number fields and polynomial rings (`fastmul` 0.48 against 0.56
+over ℚ(∛2) at N = 256), and 5–10% faster over AbstractAlgebra's GF(p), whose elements are
+cheap. The rational ⟨4,4,4⟩:48 schemes do not pay over these rings: over ℚ-based rings their
+fractions make the elements grow, and over GF(p) they tie with Strassen–Winograd.
+
+The default cut-off for these matrices is 32. Rings with expensive elements (number
+fields, polynomials) did best at 16, by 2–6%.
 
 ## Notes
 
