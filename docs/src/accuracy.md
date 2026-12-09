@@ -4,10 +4,14 @@ This page compares the three built-in ⟨4,4,4⟩:48 schemes, [`dps48`](@ref)`(:
 [Dumas2025](@cite), [`dps48`](@ref)`(:accurate)` [Dumas2026](@cite) and
 [`dps48`](@ref)`(:accurate_261)` (PLinOpt, to appear in a new version of [Dumas2026](@cite)), with Strassen,
 Strassen–Winograd and blocked classical multiplication. The numbers are measured, not taken
-from the papers. To reproduce them, run
+from the papers. There are two studies: the first (v0.1) applies the schemes with the reference
+evaluator [`evaluate`](@ref) at `N = 256`; the second (v0.2, [below](@ref acc-fastmul))
+uses [`fastmul!`](@ref), the recursive driver with BLAS leaves, with and without shared
+additions, up to `N = 8192`. To reproduce them, run
 
 ```
-julia --project=benchmark benchmark/accuracy.jl [extra_sms_prefix ...]
+julia --project=benchmark benchmark/accuracy.jl [extra_sms_prefix ...]      # v0.1 study
+julia -t 4 --project=benchmark benchmark/accuracy_fastmul.jl               # fastmul! study (~45 min)
 ```
 
 ## Method
@@ -127,6 +131,127 @@ script for the full tables.
    like partial pairwise summation. It is the reference that every fast scheme loses to.
 
 All errors stay small in absolute terms: at most 15 eps normwise for every scheme up to
-ℓ = 3. The open question is how they grow with more levels and larger `N`. That needs the
-fast recursive driver (v0.2), because the reference evaluator is too slow beyond `N` of a
-few thousand.
+ℓ = 3. How they grow with more levels and larger `N` is the subject of the next section.
+
+## [Results with `fastmul!`](@id acc-fastmul)
+
+The same measures with the recursive driver: block products with BLAS `mul!` (one thread),
+programs compiled with [`SchemeProgram`](@ref), with and without sharing of common
+subexpressions (`cse`). Sharing changes which additions are done and in what order, so it
+can change the error. Raw output: `benchmark/results/accuracy-apple-m1.md`.
+
+### Same setup as above (N = 256, Float64)
+
+Normwise error `e_F`, median over 10 seeds, in units of `eps(Float64)`, without / with
+sharing (the uniform [−1,1] column, which matches the normal one, is in the raw output):
+
+| Scheme | ℓ | uniform [0,1] | normal |
+| :--- | ---: | ---: | ---: |
+| Strassen | 1 / 2 / 3 | 2.2 / 3.98 / 9.64 (no change) | 0.318 / 0.734 / 2.07 (no change) |
+| Strassen–Winograd | 1 | 0.563 / 0.605 | 0.555 / 0.552 |
+| Strassen–Winograd | 2 | 0.82 / 0.879 | 2.25 / 2.23 |
+| Strassen–Winograd | 3 | 2.94 / 2.86 | 10.6 / 10.7 |
+| DPS 48 rational | 1 | 2 / 1.95 | 0.354 / 0.328 |
+| DPS 48 rational | 2 | 3.4 / 3.13 | 0.975 / 0.825 |
+| DPS 48 rational | 3 | 7.76 / 6.85 | 3.29 / 2.56 |
+| DPS 48 accurate | 1 | 1.35 / 1.23 | 0.253 / 0.235 |
+| DPS 48 accurate | 2 | 1.65 / 1.28 | 0.509 / 0.423 |
+| DPS 48 accurate | 3 | 2.57 / 1.85 | 1.24 / 0.942 |
+| DPS 48 accurate\_261 | 1 | 1.25 / 1.15 | 0.25 / 0.233 |
+| DPS 48 accurate\_261 | 2 | 1.44 / 1.12 | 0.497 / 0.414 |
+| DPS 48 accurate\_261 | 3 | 2.24 / 1.58 | 1.21 / 0.917 |
+
+Max-norm error `e_max` at ℓ = 3, median over 10 seeds, without / with sharing:
+
+| Scheme | uniform [0,1] | uniform [−1,1] | normal |
+| :--- | ---: | ---: | ---: |
+| Strassen | 1.35e4 (no change) | 2.01e3 (no change) | 344 (no change) |
+| Strassen–Winograd | 2.18e3 / 2.05e3 | 8.02e3 / 8.39e3 | 1.29e3 / 1.24e3 |
+| DPS 48 rational | 6.37e3 / 5.62e3 | 1.27e3 / 994 | 198 / 152 |
+| DPS 48 accurate | 7.76e3 / 4.83e3 | 575 / 438 | 87.6 / 71.8 |
+| DPS 48 accurate\_261 | 1.63e3 / 1.02e3 | 470 / 350 | 74 / 53.7 |
+
+- **Without sharing, `fastmul!` reproduces the evaluator's numbers**: exactly for the 48
+  schemes, within 2% for Strassen and Strassen–Winograd. Blocked classical multiplication
+  differs at ℓ = 2 and 3 (for example 0.72 against 0.31 eps on [0,1] at ℓ = 3), because the
+  driver accumulates block products into `C` with `mul!(C, A, B, α, 1)` instead of summing
+  fresh products; it is in the raw output.
+- **Sharing makes the 48 schemes more accurate, at every level and in both norms.** With
+  sharing they do 319–349 block additions per level instead of 752–960, so there are fewer
+  roundings: at ℓ = 3 `accurate_261` drops from 2.24 to 1.58 eps normwise on [0,1] and
+  from 1.63e3 to 1.02e3 eps in max-norm. Strassen has nothing to share; for
+  Strassen–Winograd (24 → 15 additions) the effect is within ±10% either way.
+
+### Error against N and against the cut-off
+
+Larger problems mean more levels at a fixed cut-off. Float32 inputs, with a Float64 product
+as the reference (the products of Float32 values are exact in Float64 and its summation
+error is far below `eps(Float32)` for these sizes); the Float64 check below confirms the
+picture. Normwise error, median over 3 seeds, units of `eps(Float32)`, cut-off 64, number
+of levels in brackets:
+
+| Scheme | data | N = 256 | 512 | 1024 | 2048 | 4096 | 8192 |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BLAS `mul!` | normal | 0.151 | 0.150 | 0.107 | 0.0782 | 0.0595 | 0.052 |
+| classical ⟨2,2,2⟩ | normal | 0.0788 (2) | 0.0573 (3) | 0.0429 (4) | 0.0333 (5) | 0.0278 (6) | 0.0287 (7) |
+| Strassen | normal | 0.316 (2) | 0.45 (3) | 0.639 (4) | 0.903 (5) | 1.31 (6) | 2.22 (7) |
+| Strassen–Winograd | normal | 0.562 (2) | 1.03 (3) | 1.96 (4) | 3.63 (5) | 7.02 (6) | 15.6 (7) |
+| DPS 48 rational | normal | 0.33 (1) | 0.313 (1) | 0.651 (2) | 0.62 (2) | 1.32 (3) | 1.5 (3) |
+| DPS 48 accurate\_261 | normal | 0.235 (1) | 0.223 (1) | 0.333 (2) | 0.318 (2) | 0.485 (3) | 0.552 (3) |
+| BLAS `mul!` | uniform [0,1] | 1.39 | 1.93 | 1.38 | 1.22 | 0.968 | 1.01 |
+| classical ⟨2,2,2⟩ | uniform [0,1] | 0.438 (2) | 0.386 (3) | 0.409 (4) | 0.509 (5) | 0.697 (6) | 1.26 (7) |
+| Strassen | uniform [0,1] | 2.18 (2) | 3.79 (3) | 6.5 (4) | 11.2 (5) | 19.7 (6) | 44.3 (7) |
+| Strassen–Winograd | uniform [0,1] | 0.583 (2) | 0.639 (3) | 0.809 (4) | 1.17 (5) | 1.96 (6) | 4.49 (7) |
+| DPS 48 rational | uniform [0,1] | 1.94 (1) | 2.59 (1) | 4.86 (2) | 6.52 (2) | 12.5 (3) | 21.8 (3) |
+| DPS 48 accurate\_261 | uniform [0,1] | 1.14 (1) | 1.52 (1) | 1.7 (2) | 2.28 (2) | 2.61 (3) | 4.53 (3) |
+
+Growth per level on normal data (from N = 512 to 8192), against the growth factor
+[`growth_factor`](@ref) `γ∞,2`, which governs the worst-case bound:
+
+| Scheme | measured growth per level | γ∞,2 | fitted α in error ∝ N^α | `error_bound_exponent` |
+| :--- | ---: | ---: | ---: | ---: |
+| Strassen–Winograd | 1.97 | 8 | 0.97 | 3 |
+| Strassen | 1.49 | 6.83 | 0.56 | 2.77 |
+| DPS 48 rational (per ⟨4,4,4⟩ level) | 2.19 | 38.2 | 0.55 | 2.63 |
+| DPS 48 accurate\_261 (per ⟨4,4,4⟩ level) | 1.58 | 22.6 | 0.32 | 2.25 |
+
+At N = 4096 (Float32, normal data), the error against the cut-off, which sets the number of
+levels (in brackets):
+
+| Scheme | 16 | 32 | 64 | 128 | 256 | 512 | 1024 |
+| :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Strassen–Winograd | 27.9 (8) | 13.8 (7) | 6.99 (6) | 3.63 (5) | 1.92 (4) | 1.02 (3) | 0.386 (2) |
+| Strassen | 3.03 (8) | 1.95 (7) | 1.31 (6) | 0.901 (5) | 0.629 (4) | 0.441 (3) | 0.221 (2) |
+| DPS 48 rational | 3.29 (4) | 1.32 (3) | 1.32 (3) | 0.618 (2) | 0.618 (2) | 0.219 (1) | 0.219 (1) |
+| DPS 48 accurate\_261 | 0.858 (4) | 0.486 (3) | 0.486 (3) | 0.318 (2) | 0.318 (2) | 0.157 (1) | 0.157 (1) |
+| classical ⟨2,2,2⟩ | 0.0402 (8) | 0.031 (7) | 0.0278 (6) | 0.031 (5) | 0.0401 (4) | 0.0553 (3) | 0.0553 (2) |
+
+**Float64 check.** The same table for Float64 up to N = 1024, against a 128-bit BigFloat
+reference, agrees with the Float32 one to within 3% in units of `eps(T)` (raw output,
+part D).
+
+### Findings
+
+1. **The error depends on the number of levels, not on N.** Strassen–Winograd with four
+   levels gives 1.96 eps at N = 1024 (cut-off 64) and 1.92 eps at N = 4096 (cut-off 256).
+   So the cut-off chosen for speed fixes the accuracy: the default cut-offs on the
+   Performance page give 2–4 levels of Strassen–Winograd at N = 4096–8192, which keeps it
+   at about 0.4–2 eps(T) normwise on zero-mean data.
+2. **Each level multiplies the normwise error by a constant**, about 2 for
+   Strassen–Winograd and 1.5 for Strassen on zero-mean data, about 1.6 per ⟨4,4,4⟩ level
+   (two ⟨2,2,2⟩ levels' worth of size reduction) for `accurate_261`. These are far below the
+   growth factors γ that drive the worst-case bounds (8, 6.8, 22.6), and the fitted
+   exponents α are far below `error_bound_exponent`: the bounds are pessimistic for random
+   data, and they do not rank the typical error: Strassen has the smaller growth factor
+   (6.8 against 8) but ten times Strassen–Winograd's error on [0,1] data at N = 8192.
+3. **For a given amount of saving, `accurate_261` is the most accurate scheme.** One
+   ⟨4,4,4⟩ level keeps 48/64 of the multiplications, about as many as two Strassen levels
+   (49/64). At the same cut-off (64) and N = 8192 its three levels give 0.55 eps on normal
+   data, against 2.2 eps for Strassen's seven and 15.6 for Strassen–Winograd's, which keep
+   a similar share of the multiplications ((48/64)³ ≈ 0.42 against (7/8)⁷ ≈ 0.39). On the Performance page it is also the scheme that ties
+   Strassen–Winograd for speed at N = 8192.
+4. **Strassen–Winograd is the least accurate fast scheme on zero-mean data and among the
+   most accurate on [0,1] data**, as in the first study; Strassen is the reverse (44 eps
+   on [0,1] at N = 8192).
+5. **Sharing additions never hurts and helps the 48 schemes** (first table): use the
+   default `cse = true`.
