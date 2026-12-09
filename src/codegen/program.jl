@@ -21,39 +21,65 @@ end
 """
     MultiplyOp{T}
 
-Product `r` of the scheme: `operand(a) ⋅ operand(b)`, scaled by `scale`. With one target it is
-written straight into that block of `C` (`C_t ← β C_t + scale ⋅ coef ⋅ a b`, `β = 0` on the first
-write to the block). With several it goes to product slot `pslot` and is then added to each
-target.
+`dest ← α ⋅ operand(a) ⋅ operand(b)`, or `dest ← dest + α ⋅ operand(a) ⋅ operand(b)` when
+`overwrite` is false. `dest > 0` is a block of `C` (column-major block index), `dest < 0` an
+output slot: a product slot, or an output temporary the product is added to.
 """
 struct MultiplyOp{T}
     a::Int
     b::Int
-    scale::T
-    pslot::Int                # 0 when written straight into C
-    targets::Vector{Int}      # C blocks (column-major block index)
-    coefs::Vector{T}
-    first::Vector{Bool}       # first write to that C block: overwrite, do not accumulate
+    alpha::T
+    dest::Int
+    overwrite::Bool
 end
 
 """
-    SchemeProgram{T}(s::BilinearScheme)
-    SchemeProgram(s::BilinearScheme, T::Type)
+    AccumulateOp{T}
+
+`dest ← coef ⋅ slot(src)`, or `dest ← dest + coef ⋅ slot(src)` when `overwrite` is false,
+with `src` an output slot (a product or a finished output temporary) and `dest` as in
+[`MultiplyOp`](@ref).
+"""
+struct AccumulateOp{T}
+    src::Int
+    dest::Int
+    coef::T
+    overwrite::Bool
+end
+
+const _ProgramOp{T} = Union{CombineOp{T},MultiplyOp{T},AccumulateOp{T}}
+
+"""
+    SchemeProgram{T}(s::BilinearScheme; cse = true)
+    SchemeProgram(s::BilinearScheme, T::Type; cse = true)
 
 One recursion level of the scheme `s` compiled to a straight-line program over blocks with
 coefficients of type `T`: linear combinations of `A` and `B` blocks into workspace slots,
-products, and accumulation into `C` blocks. Temporaries are assigned to as few slots as
-their lifetimes allow, an operand that is a single block is used in place (its coefficient
-folded into the product), and a product that feeds one `C` block is written straight into
-it.
+products, and accumulation into `C` blocks.
+
+With `cse = true` common subexpressions are shared first, separately in `U`, `V` and `W`,
+by greedy pair-sharing as in Benson & Ballard's generator [Benson2015](@cite): the pair of
+terms that occurs most often (up to a common factor) becomes a temporary, and the search
+repeats. Strassen–Winograd then takes its 15 additions (24 without), see
+[`addition_count`](@ref). Sharing changes the order of the floating-point additions, and
+shared temporaries need workspace of their own: products are then ordered greedily to keep
+few of them alive at once, but the ⟨4,4,4⟩:48 schemes still need 15 to 29 block-sized slots
+per side, against one without sharing.
+
+Temporaries are assigned to as few slots as their lifetimes allow, an operand that is a
+single block is used in place (its coefficient folded into the product), and a product that
+feeds one `C` block or output temporary is written straight into it.
 
 The scheme is verified first; an `ArgumentError` is thrown if it fails, or if `T` is an
 integer type and a coefficient is not an integer (silently promoting would change the
 element type of the result).
 
 ```jldoctest
-julia> prog = SchemeProgram(strassen(), Float64)
-SchemeProgram{Float64} "Strassen" ⟨2,2,2⟩: 7 products, 10 combinations, 1 + 1 + 1 slots
+julia> prog = SchemeProgram(strassen_winograd(), Float64)
+SchemeProgram{Float64} "Strassen–Winograd" ⟨2,2,2⟩: 7 products, 15 additions, 2 + 2 + 2 slots
+
+julia> SchemeProgram(strassen_winograd(), Float64; cse = false)
+SchemeProgram{Float64} "Strassen–Winograd" ⟨2,2,2⟩: 7 products, 24 additions, 1 + 1 + 1 slots
 
 julia> A = rand(4, 4); B = rand(4, 4);
 
@@ -64,13 +90,14 @@ true
 struct SchemeProgram{T}
     name::String
     format::NTuple{3,Int}
-    ops::Vector{Union{CombineOp{T},MultiplyOp{T}}}
-    nslots::NTuple{3,Int}     # A-side, B-side and product slots
+    ops::Vector{_ProgramOp{T}}
+    nslots::NTuple{3,Int}     # A-side, B-side and output slots
 end
 
-SchemeProgram(s::BilinearScheme, ::Type{T}) where {T} = SchemeProgram{T}(s)
+SchemeProgram(s::BilinearScheme, ::Type{T}; cse::Bool = true) where {T} =
+    SchemeProgram{T}(s; cse)
 
-function SchemeProgram{T}(s::BilinearScheme) where {T}
+function SchemeProgram{T}(s::BilinearScheme{S}; cse::Bool = true) where {T,S}
     isvalid_scheme(s) ||
         throw(ArgumentError("scheme \"$(s.name)\" does not verify; refusing to compile it"))
     _coef(x) = (T <: Integer && !isinteger(x)) ?
@@ -80,22 +107,54 @@ function SchemeProgram{T}(s::BilinearScheme) where {T}
         _coef(x)
     end
     r = rank(s)
-    # Stage 1: single-assignment program. Each side's temporaries are numbered 1, 2, …;
-    # a temporary's definition is (srcs, coefs) with srcs > 0 input blocks, < 0 temporaries.
+    nocse(rows) = (Vector{Pair{Int,S}}[], rows)
+
+    # Stage 1, input sides: single-assignment temporaries. Each side's temporaries are
+    # numbered 1, 2, …: first the shared pairs from CSE, then one per product operand of more
+    # than one term. A definition is (srcs, coefs), srcs > 0 input blocks, < 0 temporaries.
     defs = (Tuple{Vector{Int},Vector{T}}[], Tuple{Vector{Int},Vector{T}}[])
     operand = Matrix{Int}(undef, 2, r)     # ref per side and product
     scale = ones(T, r)
-    for side in 1:2, q in 1:r
-        col = side == 1 ? view(s.U, :, q) : view(s.V, :, q)
-        nz = findall(!iszero, col)
-        if length(nz) == 1
-            operand[side, q] = nz[1]
-            scale[q] *= _coef(col[nz[1]])
-        else
-            push!(defs[side], (nz, T[_coef(col[i]) for i in nz]))
-            operand[side, q] = -length(defs[side])
+    for side in 1:2
+        X = side == 1 ? s.U : s.V
+        nvars = size(X, 1)
+        rows = [_sparse_column(X, q) for q in 1:r]
+        any(isempty, rows) &&
+            throw(ArgumentError("scheme \"$(s.name)\" has a product with a zero factor"))
+        temps, rows = cse ? _cse(rows, nvars) : nocse(rows)
+        tref(v) = v <= nvars ? v : -(v - nvars)
+        def(terms) = ([tref(v) for (v, _) in terms], T[_coef(c) for (_, c) in terms])
+        foreach(t -> push!(defs[side], def(t)), temps)
+        for q in 1:r
+            if length(rows[q]) == 1
+                v, c = rows[q][1]
+                operand[side, q] = tref(v)
+                scale[q] *= _coef(c)
+            else
+                push!(defs[side], def(rows[q]))
+                operand[side, q] = -length(defs[side])
+            end
         end
     end
+
+    # Output side: C blocks (and output temporaries) as combinations of products, products
+    # numbered 1:r and output temporaries r+1:r+nt. Products and temporaries are pushed to
+    # their consumers as soon as they are complete.
+    nC = size(s.W, 1)
+    wrows = [_sparse_row(s.W, i) for i in 1:nC]
+    any(isempty, wrows) && throw(ArgumentError("scheme \"$(s.name)\" never writes some block of C"))
+    wtemps, wrows = cse ? _cse(wrows, r) : nocse(wrows)
+    nt = length(wtemps)
+    consumers = [Tuple{Int,T}[] for _ in 1:r+nt]   # (dest, coef): dest > 0 C block, < 0 node
+    pending = zeros(Int, nt)
+    for (k, t) in enumerate(wtemps), (v, c) in t
+        push!(consumers[v], (-(r + k), _coef(c)))
+        pending[k] += 1
+    end
+    for i in 1:nC, (v, c) in wrows[i]
+        push!(consumers[v], (i, _coef(c)))
+    end
+
     # Stage 2: schedule (definitions on demand, products in order) and allocate slots.
     lastuse = (zeros(Int, length(defs[1])), zeros(Int, length(defs[2])))
     order = Tuple{Symbol,Int,Int}[]        # (:def, side, temp) or (:mul, q, 0)
@@ -108,7 +167,7 @@ function SchemeProgram{T}(s::BilinearScheme) where {T}
         push!(order, (:def, side, t))
         defined[side][t] = true
     end
-    for q in 1:r
+    for q in (cse ? _product_order(defs, operand, consumers, pending) : (1:r))
         for side in 1:2
             operand[side, q] < 0 && define!(side, -operand[side, q])
         end
@@ -127,20 +186,46 @@ function SchemeProgram{T}(s::BilinearScheme) where {T}
         end
     end
     slotof = (zeros(Int, length(defs[1])), zeros(Int, length(defs[2])))
-    free = (Int[], Int[])
+    free = (Int[], Int[], Int[])
     nslot = [0, 0, 0]
+    takeslot!(side) = isempty(free[side]) ? (nslot[side] += 1) : pop!(free[side])
     function release!(side, pos, refs)
         for o in refs
             o < 0 && lastuse[side][-o] == pos && push!(free[side], slotof[side][-o])
         end
     end
-    ops = Union{CombineOp{T},MultiplyOp{T}}[]
-    written = falses(size(s.W, 1))
+    ops = _ProgramOp{T}[]
+    written = falses(nC)
+    oslot = zeros(Int, nt)                 # output slot of each output temporary, 0 if none
+    # Reference for a write to `d`, and whether it overwrites (first write).
+    function destref!(d)
+        if d > 0
+            ow = !written[d]
+            written[d] = true
+            return d, ow
+        end
+        k = -d - r
+        oslot[k] != 0 && return -oslot[k], false
+        oslot[k] = takeslot!(3)
+        return -oslot[k], true
+    end
+    # A term has reached `d`; when an output temporary is complete, push it on and free it.
+    function arrived!(d)
+        d > 0 && return
+        k = -d - r
+        (pending[k] -= 1) == 0 || return
+        for (d2, c) in consumers[r+k]
+            ref, ow = destref!(d2)
+            push!(ops, AccumulateOp{T}(oslot[k], ref, c, ow))
+            arrived!(d2)
+        end
+        push!(free[3], oslot[k])
+    end
     for (pos, (kind, x, t)) in enumerate(order)
         if kind === :def
             # Take a slot before releasing the sources, so a slot is never both read and
             # written by one operation.
-            slot = isempty(free[x]) ? (nslot[x] += 1) : pop!(free[x])
+            slot = takeslot!(x)
             slotof[x][t] = slot
             srcs, coefs = defs[x][t]
             push!(ops, CombineOp{T}(x, slot,
@@ -148,14 +233,23 @@ function SchemeProgram{T}(s::BilinearScheme) where {T}
             release!(x, pos, srcs)
         else
             q = x
-            targets = findall(!iszero, view(s.W, :, q))
-            coefs = T[_coef(s.W[i, q]) for i in targets]
-            first = [!written[i] for i in targets]
-            written[targets] .= true
-            pslot = length(targets) == 1 ? 0 : 1
-            pslot == 1 && (nslot[3] = 1)
             ref(side) = (o = operand[side, q]; o > 0 ? o : -slotof[side][-o])
-            push!(ops, MultiplyOp{T}(ref(1), ref(2), scale[q], pslot, targets, coefs, first))
+            cons = consumers[q]
+            if length(cons) == 1
+                d, c = cons[1]
+                dref, ow = destref!(d)
+                push!(ops, MultiplyOp{T}(ref(1), ref(2), scale[q] * c, dref, ow))
+                arrived!(d)
+            elseif length(cons) > 1
+                ps = takeslot!(3)
+                push!(ops, MultiplyOp{T}(ref(1), ref(2), scale[q], -ps, true))
+                for (d, c) in cons
+                    dref, ow = destref!(d)
+                    push!(ops, AccumulateOp{T}(ps, dref, c, ow))
+                    arrived!(d)
+                end
+                push!(free[3], ps)
+            end
             release!(1, pos, (operand[1, q],))
             release!(2, pos, (operand[2, q],))
         end
@@ -164,12 +258,114 @@ function SchemeProgram{T}(s::BilinearScheme) where {T}
     return SchemeProgram{T}(s.name, s.format, ops, (nslot[1], nslot[2], nslot[3]))
 end
 
+# Order of the products when temporaries are shared: greedily, the product that opens the
+# fewest new temporaries net of those it lets go (input temporaries whose last use it is,
+# output temporaries it completes), lowest index on ties. Products in the scheme's order
+# would keep a shared temporary alive from its first use to its last, which for the
+# ⟨4,4,4⟩:48 schemes means dozens of block-sized slots.
+function _product_order(defs, operand, consumers, pending)
+    r = size(operand, 2)
+    uses = map(defs) do d
+        u = zeros(Int, length(d))
+        for (srcs, _) in d, o in srcs
+            o < 0 && (u[-o] += 1)
+        end
+        u
+    end
+    for q in 1:r, side in 1:2
+        o = operand[side, q]
+        o < 0 && (uses[side][-o] += 1)
+    end
+    defined = map(d -> falses(length(d)), defs)
+    pending = copy(pending)
+    opened = falses(length(pending))
+    done = falses(r)
+    order = Int[]
+    # Apply product q to the state (when `commit`), or to copies, returning the change in the
+    # number of live temporaries.
+    function step(q, commit)
+        U = commit ? uses : map(copy, uses)
+        D = commit ? defined : map(copy, defined)
+        Pd = commit ? pending : copy(pending)
+        Op = commit ? opened : copy(opened)
+        delta = 0
+        function define!(side, t)
+            D[side][t] && return
+            D[side][t] = true
+            delta += 1
+            for o in defs[side][t][1]
+                o < 0 || continue
+                define!(side, -o)
+                (U[side][-o] -= 1) == 0 && (delta -= 1)
+            end
+        end
+        for side in 1:2
+            o = operand[side, q]
+            o < 0 || continue
+            define!(side, -o)
+            (U[side][-o] -= 1) == 0 && (delta -= 1)
+        end
+        function arrive!(d)
+            d > 0 && return
+            k = -d - r
+            Op[k] || (Op[k] = true; delta += 1)
+            (Pd[k] -= 1) == 0 || return
+            foreach(c -> arrive!(c[1]), consumers[r+k])
+            delta -= 1
+        end
+        foreach(c -> arrive!(c[1]), consumers[q])
+        return delta
+    end
+    for _ in 1:r
+        best, bestdelta = 0, typemax(Int)
+        for q in 1:r
+            done[q] && continue
+            d = step(q, false)
+            d < bestdelta && ((best, bestdelta) = (q, d))
+        end
+        step(best, true)
+        done[best] = true
+        push!(order, best)
+    end
+    return order
+end
+
 LinearAlgebra.rank(p::SchemeProgram) = count(op -> op isa MultiplyOp, p.ops)
+
+"""
+    addition_count(p::SchemeProgram) -> NamedTuple
+
+Block additions the program performs at one level, with any sharing of common
+subexpressions it was compiled with: `A` and `B` for the operand combinations, `C` for the
+outputs (every write that adds into a `C` block or an output temporary instead of
+overwriting it), and `total`. Coefficients other than `±1` are folded into the additions and
+products, so there is no separate count of scalings. Without sharing the counts equal those
+of [`addition_count`](@ref)`(s)` for the scheme.
+
+```jldoctest
+julia> addition_count(SchemeProgram(strassen_winograd(), Float64))
+(A = 4, B = 4, C = 7, total = 15)
+
+julia> addition_count(SchemeProgram(strassen_winograd(), Float64; cse = false))
+(A = 7, B = 7, C = 10, total = 24)
+```
+"""
+function addition_count(p::SchemeProgram)
+    a = b = c = 0
+    for op in p.ops
+        if op isa CombineOp
+            op.side == 1 ? (a += length(op.srcs) - 1) : (b += length(op.srcs) - 1)
+        else
+            c += !op.overwrite
+        end
+    end
+    return (A = a, B = b, C = c, total = a + b + c)
+end
 
 function Base.show(io::IO, p::SchemeProgram{T}) where {T}
     n, m, k = p.format
     print(io, "SchemeProgram{", T, "} \"", p.name, "\" ⟨", n, ",", m, ",", k, "⟩: ",
-          rank(p), " products, ", count(op -> op isa CombineOp, p.ops), " combinations, ",
+          rank(p), " products, ", addition_count(p).total, " additions, ",
           p.nslots[1], " + ", p.nslots[2], " + ", p.nslots[3], " slots")
 end
 
@@ -267,16 +463,20 @@ function run_program!(C, A, B, prog::SchemeProgram, slots;
             else
                 _combine!(Bslots[op.slot], B, m, k, b, Bslots, op.srcs, op.coefs)
             end
-        elseif op.pslot == 0
-            D = _block(C, op.targets[1], n, a, b)
-            _multiply!(product!, D, A, B, op.a, op.b, (n, m, a, k, b), Aslots, Bslots,
-                       op.scale * op.coefs[1], !op.first[1])
+        elseif op isa MultiplyOp
+            if op.dest > 0
+                _multiply!(product!, _block(C, op.dest, n, a, b), A, B, op.a, op.b,
+                           (n, m, a, k, b), Aslots, Bslots, op.alpha, !op.overwrite)
+            else
+                _multiply!(product!, Pslots[-op.dest], A, B, op.a, op.b, (n, m, a, k, b),
+                           Aslots, Bslots, op.alpha, !op.overwrite)
+            end
         else
-            P = Pslots[op.pslot]
-            _multiply!(product!, P, A, B, op.a, op.b, (n, m, a, k, b), Aslots, Bslots,
-                       op.scale, false)
-            for (t, c, f) in zip(op.targets, op.coefs, op.first)
-                _accumulate!(_block(C, t, n, a, b), P, c, f)
+            P = Pslots[op.src]
+            if op.dest > 0
+                _accumulate!(_block(C, op.dest, n, a, b), P, op.coef, op.overwrite)
+            else
+                _accumulate!(Pslots[-op.dest], P, op.coef, op.overwrite)
             end
         end
     end
