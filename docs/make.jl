@@ -19,7 +19,7 @@ makedocs(;
         "Home" => "index.md",
         "Schemes" => "schemes.md",
         "Numerical accuracy" => "accuracy.md",
-        "Benchmarks" => "benchmarks.md",
+        "Performance" => "performance.md",
         "API" => "api.md",
         "References" => "references.md",
     ],

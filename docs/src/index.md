@@ -13,7 +13,7 @@ plan = plan_fastmul(dps48(:accurate_261), A, B)    # programs and workspace for 
 fastmul!(C, A, B, plan)                            # reuses the plan, allocates nothing
 ```
 
-A plan applies the scheme recursively while the blocks stay at or above the cut-off, and peels off the rows and columns that do not divide. The default cut-off is provisional: until the performance study is done, these docs make no claim that `fastmul` is faster than `mul!` on any machine.
+A plan applies the scheme recursively while the blocks stay at or above the cut-off, and peels off the rows and columns that do not divide. Whether `fastmul` is faster than `mul!` depends on the size, the element type, the BLAS library and its threads: the [Performance](performance.md) page has the measurements on one machine (Apple M1), where Strassen–Winograd is 0.69–0.85 of the time of `mul!` at N = 8192, depending on the BLAS, and slower than `mul!` for small matrices and for Float32 with Apple Accelerate.
 
 ## Prior work
 
