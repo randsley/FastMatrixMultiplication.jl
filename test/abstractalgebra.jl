@@ -127,6 +127,23 @@ structure(o::AccumulateOp) = (:accumulate, o.src, o.dest, o.overwrite)
         @test fastmul(A, B, plan) == A * B
     end
 
+    @testset "C sharing element objects with A: $R" for R in (K, Zy, AbstractAlgebra.QQ, QQ)
+        # Generic matrices hold Julia objects as elements, and some (number-field
+        # elements) are updated in place; C's old elements must not be written through.
+        A, B = mat(R, 9, 9), mat(R, 9, 9)
+        A0 = deepcopy(A)
+        s = R == Zy ? strassen_winograd() : dps48(:accurate_261)    # 1/2 is not in ℤ[y]
+        plan = plan_fastmul(s, A, B; cutoff = 1)
+        for (α, β) in ((1, 0), (R(3), 1), (-1, R(2)))
+            C = deepcopy(A)
+            if C isa AbstractAlgebra.Generic.Mat
+                C.entries .= A.entries          # same objects as A
+            end
+            @test fastmul!(C, A, B, plan, α, β) == A0 * B * R(α) + A0 * R(β)
+            @test A == A0
+        end
+    end
+
     @testset "below the cut-off and empty sizes" begin
         R = QQ
         A, B = mat(R, 5, 4), mat(R, 4, 3)
@@ -153,10 +170,14 @@ structure(o::AccumulateOp) = (:accumulate, o.src, o.dest, o.overwrite)
     @testset "static analysis (JET) of the extension's entry points" begin
         if HAS_JET
             for R in (ZZ, Native.GF(7), K, AbstractAlgebra.QQ)
+                # Function form, not the @test_call macro: a macro is expanded when the
+                # file is parsed, which fails where JET is absent (nightly in CI).
                 A, B = mat(R, 6, 6), mat(R, 6, 6)
-                JET.@test_call target_modules = (FMM, EXT) fastmul(A, B; cutoff = 1)
                 plan = plan_fastmul(strassen_winograd(), A, B; cutoff = 1)
-                JET.@test_call target_modules = (FMM, EXT) fastmul!(deepcopy(A), A, B, plan, 2, 1)
+                JET.test_call((X, Y) -> fastmul(X, Y; cutoff = 1), (typeof(A), typeof(B));
+                              target_modules = (FMM, EXT))
+                JET.test_call(fastmul!, (typeof(A), typeof(A), typeof(B), typeof(plan), Int, Int);
+                              target_modules = (FMM, EXT))
             end
         else
             @test_skip "JET not installed"

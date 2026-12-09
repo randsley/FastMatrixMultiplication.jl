@@ -126,6 +126,105 @@ function FMM._leafmul!(D::MatElem, X, Y, α, β)
     return D
 end
 
+# ---- Generic matrices: element-level in-place arithmetic -------------------------------
+#
+# AbstractAlgebra's generic matrix add!/sub!/mul! are broadcasts that build a new element
+# for every entry. For generic matrices (`Generic.Mat`: over number fields, polynomial
+# rings, residue rings, …) each entry is instead updated with the element-level in-place
+# functions, storing the value they return (AbstractAlgebra's convention: the result may
+# or may not be the first argument, mutated). This is safe because every block owns its
+# elements: slots come from `zero_matrix`, `fastmul!` gives `C` fresh elements on entry
+# (`_own!`), and no element is ever stored in two places. Inputs are only read.
+
+const _GMat = AbstractAlgebra.Generic.Mat
+
+# 1 for a coefficient 1, -1 for -1, 0 otherwise: decided once per term, not per entry.
+_kind(c) = isone(c) ? 1 : isone(-c) ? -1 : 0
+
+# z ← c a when `overwrite`, else z + c a; `t` is a temporary element.
+@inline function _term(z, a, c, kind, overwrite::Bool, t)
+    if overwrite
+        kind == 1 && return AbstractAlgebra.add!(zero!(z), a)
+        kind == -1 && return AbstractAlgebra.sub!(zero!(z), a)
+        return mul!(z, a, c)
+    end
+    kind == 1 && return AbstractAlgebra.add!(z, a)
+    kind == -1 && return AbstractAlgebra.sub!(z, a)
+    return AbstractAlgebra.addmul!(z, a, c, t)
+end
+
+function FMM._combine!(dst::_GMat, X, rows, h, w, slots, srcs, coefs)
+    if any(o -> o < 0 && slots[-o] === dst, srcs)
+        # Reads its own slot (not produced by the built-in schemes): compute into a fresh
+        # block, then take over its elements (nothing else holds them).
+        tmp = _view(zero_matrix(base_ring(dst), nrows(dst), ncols(dst)))
+        FMM._combine!(tmp, X, rows, h, w, slots, srcs, coefs)
+        dst.entries .= tmp.entries
+        return dst
+    end
+    ops = [o > 0 ? FMM._block(X, o, rows, h, w) : slots[-o] for o in srcs]
+    kinds = map(_kind, coefs)
+    t = zero(base_ring(dst))
+    D = dst.entries
+    for j in axes(D, 2), i in axes(D, 1)
+        z = D[i, j]
+        for k in eachindex(ops)
+            z = _term(z, ops[k].entries[i, j], coefs[k], kinds[k], k == 1, t)
+        end
+        D[i, j] = z
+    end
+    return dst
+end
+
+function FMM._accumulate!(dst::_GMat, X, α, β)
+    kα = _kind(α)
+    t = zero(base_ring(dst))
+    D, S = dst.entries, X.entries
+    if iszero(β)
+        for j in axes(D, 2), i in axes(D, 1)
+            D[i, j] = _term(D[i, j], S[i, j], α, kα, true, t)
+        end
+    else
+        βone = isone(β)
+        for j in axes(D, 2), i in axes(D, 1)
+            z = D[i, j]
+            βone || (z = mul!(z, z, β))
+            D[i, j] = _term(z, S[i, j], α, kα, false, t)
+        end
+    end
+    return dst
+end
+
+# The product itself is AbstractAlgebra's (classical, with delayed reduction); it returns
+# fresh elements, which D then owns.
+function FMM._leafmul!(D::_GMat, X, Y, α, β)
+    if iszero(β) && isone(α)
+        mul!(D, X, Y)
+    else
+        FMM._accumulate!(D, X * Y, α, β)
+    end
+    return D
+end
+
+# Give C elements of its own before writing into it in place: the caller's C may share
+# element objects with other matrices (or with A and B). β = 0: fresh zeros; otherwise
+# copies of the old values.
+_own!(C, β) = C
+function _own!(C::_GMat, β)
+    E = C.entries
+    if iszero(β)
+        R = base_ring(C)
+        for j in axes(E, 2), i in axes(E, 1)
+            E[i, j] = zero(R)
+        end
+    else
+        for j in axes(E, 2), i in axes(E, 1)
+            E[i, j] = deepcopy(E[i, j])
+        end
+    end
+    return C
+end
+
 # ---- Plans and the public API ----------------------------------------------------------
 
 _view(X::MatElem) = view(X, 1:nrows(X), 1:ncols(X))
@@ -193,7 +292,9 @@ function FMM.fastmul!(C::MatElem, A::MatElem, B::MatElem, plan::FastMulPlan{T}, 
     (nrows(A), ncols(A), ncols(B)) == plan.dims ||
         throw(DimensionMismatch("the plan is for sizes $(plan.dims) as (M, K, N), got " *
                                 "$((nrows(A), ncols(A), ncols(B)))"))
-    FMM._fastmul_level!(_view(C), _view(A), _view(B), _toring(R, α), _toring(R, β), plan, 1)
+    αR, βR = _toring(R, α), _toring(R, β)
+    _own!(C, βR)
+    FMM._fastmul_level!(_view(C), _view(A), _view(B), αR, βR, plan, 1)
     return C
 end
 
