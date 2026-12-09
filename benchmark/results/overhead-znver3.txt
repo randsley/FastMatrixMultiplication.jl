@@ -1,0 +1,14 @@
+Julia 1.13.4, znver3, 1 BLAS thread(s)
+Strassen–Winograd, N = 4096, cutoff 512, 3 level(s), leaf (512, 512, 512):
+  total 2.191 s; leaf products 1.635 s (75%); additions and other 0.556 s (25%)
+  interpreter: 43 ns per operation × 1311 operations = 5.7e-05 s (0.003%)
+48 accurate_261, N = 4096, cutoff 256, 2 level(s), leaf (256, 256, 256):
+  total 2.837 s; leaf products 1.382 s (49%); additions and other 1.455 s (51%)
+  interpreter: 41 ns per operation × 18326 operations = 0.00074 s (0.026%)
+Julia 1.13.4, znver3, 8 BLAS thread(s)
+Strassen–Winograd, N = 4096, cutoff 512, 3 level(s), leaf (512, 512, 512):
+  total 0.912 s; leaf products 0.467 s (51%); additions and other 0.446 s (49%)
+  interpreter: 43 ns per operation × 1311 operations = 5.7e-05 s (0.006%)
+48 accurate_261, N = 4096, cutoff 256, 2 level(s), leaf (256, 256, 256):
+  total 2.052 s; leaf products 0.456 s (22%); additions and other 1.596 s (78%)
+  interpreter: 29 ns per operation × 18326 operations = 0.00054 s (0.026%)
