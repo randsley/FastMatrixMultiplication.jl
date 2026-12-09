@@ -15,3 +15,4 @@
 /dev/
 /ROADMAP.md
 /.claude/
+/benchmark/gpu/cuda/Manifest*.toml
