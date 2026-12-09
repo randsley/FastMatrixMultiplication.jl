@@ -1,0 +1,5 @@
+CPU: AMD Ryzen 9 5900HX with Radeon Graphics (znver3), 8 physical cores, 16 logical cores
+Memory: 32 GB (2 × 16 GB DDR4-3200)
+OS: NT x86_64-w64-mingw32, Windows 11 Pro 25H2 (build 26200)
+Julia: 1.13.4
+Machine: laptop on mains power, Windows power plan Legion Performance Mode
