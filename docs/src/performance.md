@@ -2,9 +2,11 @@
 
 When does `fastmul!` beat `mul!`, by how much, and with which cut-off? Every number on this
 page is the time of `fastmul!` divided by the time of `mul!` with the same element type and
-the same BLAS library on the same machine (below 1 is faster). All of it comes from one
-machine; other machines and BLAS libraries will have other cross-over points, so treat the
-default cut-off as a starting point and measure on yours.
+the same BLAS library on the same machine (below 1 is faster). Most of it comes from an
+Apple M1; a [second machine](@ref perf-znver3), an x86-64 laptop running Windows, checks
+the main results with OpenBLAS and Intel MKL. Other machines and BLAS libraries will have
+other cross-over points, so treat the default cut-off as a starting point and measure on
+yours.
 
 ## Summary
 
@@ -37,7 +39,8 @@ apparent gain (0.37) is all blocking: Metal's own `mul!` slows down at that size
 - **Sharing common subexpressions pays.** Strassen–Winograd with sharing (15 additions per
   level) beats it without (24) by 2–5% everywhere it matters; for the 48 scheme the gain is
   larger (319 against 752 additions).
-- **More BLAS threads move the cross-over up.** The leaf products run on all threads, but
+- **More BLAS threads move the cross-over up**, and with eight threads on the x86-64
+  machine, beyond N = 8192. The leaf products run on all threads, but
   the block additions of the schemes do not (yet): with four threads they are 39% of the
   time of Strassen–Winograd at N = 4096, against 15% with one (see
   [Where the time goes](@ref perf-overhead)).
@@ -49,8 +52,10 @@ apparent gain (0.37) is all blocking: Metal's own `mul!` slows down at that size
 [`plan_fastmul`](@ref) splits a problem only while every block after the split has at
 least `cutoff` rows and columns. From the sweeps below, the default for BLAS element types
 is 512 with one BLAS thread and 256 per thread otherwise (1024 with four threads), read from
-`BLAS.get_num_threads()` when the plan is built; for other element types it is 64. Only one
-and four threads were measured, so the per-thread rule is an extrapolation beyond four.
+`BLAS.get_num_threads()` when the plan is built; for other element types it is 64. On the
+x86-64 machine with eight threads (default 2048), 2048 was also the best cut-off tried at
+N ≥ 4096, though no cut-off beat `mul!` there; with one thread, 512 was best for Float64
+and 1024 for Float32 (0.80 against 0.84 at N = 8192).
 
 ## Setup
 
@@ -266,6 +271,140 @@ reach 0.56 eps at five levels.
   arrays then allocates 64 bytes per leaf product instead of none. Julia 1.13 is not
   affected.
 
+## [Second machine: AMD Ryzen 9 5900HX, Windows](@id perf-znver3)
+
+- AMD Ryzen 9 5900HX (Zen 3, `znver3`), 8 cores and 16 hardware threads, 32 GB DDR4-3200;
+  a laptop on mains power with the manufacturer's performance power plan. Windows 11 Pro
+  25H2.
+- Julia 1.13.4. OpenBLAS (Julia's default) with 1 thread and with 8 threads; Intel MKL
+  through MKL.jl 0.9 with 8 threads.
+- Same method as above. Raw results: `benchmark/results/znver3.csv` (machine description
+  in `znver3.txt`, time split in `overhead-znver3.txt`).
+
+| Element type, BLAS | Strassen–Winograd first beats `mul!` at | Best measured | Best cut-off |
+|---|---|---|---|
+| Float64, OpenBLAS, 1 thread | N = 2048 (0.92) | 0.74 at N = 8192 | 512 |
+| Float32, OpenBLAS, 1 thread | N = 2048 (0.97) | 0.80 at N = 8192 | 1024 |
+| Float64, OpenBLAS, 8 threads | never up to N = 8192 (1.01 at best) | – | – |
+| Float32, OpenBLAS, 8 threads | never up to N = 8192 (1.06 at best) | – | – |
+| Float64, MKL, 8 threads | never up to N = 8192 (1.08 at best) | – | – |
+| Float32, MKL, 8 threads | never up to N = 8192 (0.98 at N = 8192, a tie) | – | – |
+| BigFloat (generic `mul!`) | N = 128 (0.96) | 0.58 at N = 256 (control 0.73) | 32–64 |
+
+- **With one thread the picture matches the M1**, with the cross-over one size later
+  (N = 2048 against 1024) and slightly smaller gains (0.74 against 0.69 at N = 8192). The
+  order of the schemes is the same: Strassen–Winograd first, then one level of the 48
+  scheme with Strassen–Winograd below it, and sharing helps by 2–5%.
+- **With eight threads nothing wins up to N = 8192**, on either library. The additions run
+  on one thread while the leaf products use eight, so they are half the time of
+  Strassen–Winograd at N = 4096 and over three quarters for the 48 scheme (see
+  [Where the time goes](@ref perf-overhead)). The best cut-off at N ≥ 4096 is the largest
+  tried, 2048, which is also what the default rule gives with eight threads (256 per
+  thread); 4096 was not tried.
+- **The eight-thread timings are noisy.** The speed of `mul!` itself varies by a factor of
+  two between neighbouring sizes (OpenBLAS Float32: 453 GFLOP/s at N = 512, 751 at 2048,
+  529 at 4096), probably because a laptop's clock follows its temperature, and Strassen
+  scores 0.97 at Float32 N = 4096 where Strassen–Winograd, with fewer additions, scores
+  1.18. Read those ratios to about ±10%; the conclusion (no clear gain) does not depend on
+  it.
+- **BigFloat** repeats the M1 result: against the classical ⟨2,2,2⟩ control,
+  Strassen–Winograd takes 0.58 / 0.73 ≈ 0.79 of the time at N = 256 with two levels,
+  close to the 49/64 ≈ 0.77 of the multiplications it keeps.
+
+### Float64, OpenBLAS, one thread
+
+| N | `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 54.8 | 1.13 (128, 1) | 1.20 (128, 1) | 2.19 (64, 1) | 2.19 (64, 1) | 1.20 (128, 1) |
+| 512 | 54.6 | 1.00 (256, 1) | 1.00 (256, 1) | 1.49 (64, 1) | 1.57 (128, 1) | 1.02 (256, 1) |
+| 1024 | 50.7 | 1.04 (512, 1) | 0.98 (512, 1) | 1.21 (128, 1) | 1.18 (256, 1) | 1.05 (512, 1) |
+| 2048 | 49.9 | **0.92 (512, 2)** | **0.96 (1024, 1)** | 1.10 (256, 1) | 1.02 (512, 1) | **0.97 (1024, 1)** |
+| 3000 | 55.1 | **0.91 (512, 2)** | **0.94 (1024, 1)** | 0.99 (256, 1) | 0.99 (512, 1) | **0.93 (1024, 1)** |
+| 4096 | 50.1 | **0.82 (512, 3)** | **0.85 (1024, 2)** | **0.88 (512, 1)** | **0.87 (512, 2)** | **0.87 (1024, 2)** |
+| 8192 | 50.6 | **0.74 (512, 4)** | – | **0.83 (1024, 1)** | **0.77 (1024, 2)** | – |
+
+Strassen–Winograd by cut-off:
+
+| N | 64 | 128 | 256 | 512 | 1024 | 2048 |
+|---|---|---|---|---|---|---|
+| 256 | 1.60 | 1.13 | | | | |
+| 512 | 1.56 | 1.13 | 1.00 | | | |
+| 1024 | 1.60 | 1.16 | 1.10 | 1.04 | | |
+| 2048 | 1.39 | 1.10 | 0.97 | 0.92 | 0.93 | |
+| 3000 | 1.49 | 1.14 | 0.97 | 0.91 | 0.93 | |
+| 4096 | 1.27 | 0.96 | 0.86 | 0.82 | 0.84 | 0.91 |
+| 8192 | | | 0.77 | 0.74 | 0.75 | |
+
+### Float32, OpenBLAS, one thread
+
+| N | `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 106.0 | 1.24 (128, 1) | 1.35 (128, 1) | 2.99 (64, 1) | 2.98 (64, 1) | 1.36 (128, 1) |
+| 512 | 112.5 | 1.02 (256, 1) | 1.08 (256, 1) | 1.69 (64, 1) | 1.68 (128, 1) | 1.07 (256, 1) |
+| 1024 | 115.4 | 1.01 (512, 1) | 1.05 (512, 1) | 1.41 (128, 1) | 1.42 (256, 1) | 1.05 (512, 1) |
+| 2048 | 117.6 | **0.97 (1024, 1)** | 1.00 (1024, 1) | 1.15 (256, 1) | 1.16 (512, 1) | 0.99 (1024, 1) |
+| 3000 | 117.6 | **0.94 (1024, 1)** | 0.97 (1024, 1) | 1.06 (256, 1) | 1.06 (512, 1) | **0.96 (1024, 1)** |
+| 4096 | 118.2 | **0.90 (1024, 2)** | **0.93 (1024, 2)** | 0.97 (512, 1) | **0.96 (1024, 1)** | **0.93 (1024, 2)** |
+| 8192 | 118.8 | **0.80 (1024, 3)** | – | **0.85 (1024, 1)** | **0.83 (1024, 2)** | – |
+
+### Float64, OpenBLAS, eight threads
+
+| N | `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 158.0 | 3.98 (128, 1) | 4.11 (128, 1) | 6.25 (64, 1) | 6.25 (64, 1) | 4.09 (128, 1) |
+| 512 | 149.5 | 1.15 (256, 1) | 1.20 (256, 1) | 5.23 (64, 1) | 5.06 (64, 2) | 1.25 (256, 1) |
+| 1024 | 290.3 | 1.58 (512, 1) | 1.67 (512, 1) | 4.38 (128, 1) | 4.31 (256, 1) | 1.80 (512, 1) |
+| 2048 | 234.2 | 1.01 (1024, 1) | 1.06 (1024, 1) | 2.22 (256, 1) | 2.32 (512, 1) | 1.01 (1024, 1) |
+| 3000 | 236.9 | 1.13 (1024, 1) | 1.13 (1024, 1) | 1.80 (256, 1) | 2.00 (512, 1) | 1.22 (1024, 1) |
+| 4096 | 221.3 | 1.07 (2048, 1) | 1.09 (2048, 1) | 1.35 (512, 1) | 1.36 (1024, 1) | 1.14 (1024, 2) |
+| 8192 | 240.8 | 1.09 (2048, 2) | 1.13 (2048, 2) | 1.21 (1024, 1) | 1.18 (1024, 2) | 1.12 (2048, 2) |
+
+### Float32, OpenBLAS, eight threads
+
+| N | `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 187.5 | 3.57 (64, 2) | 4.09 (64, 2) | 5.28 (64, 1) | 5.34 (64, 1) | 4.28 (64, 2) |
+| 512 | 453.4 | 2.80 (256, 1) | 2.60 (256, 1) | 11.74 (64, 1) | 9.40 (64, 2) | 2.60 (256, 1) |
+| 1024 | 609.4 | 1.53 (512, 1) | 1.77 (512, 1) | 5.78 (128, 1) | 5.77 (256, 1) | 1.71 (512, 1) |
+| 2048 | 751.3 | 1.51 (1024, 1) | 1.65 (1024, 1) | 3.48 (256, 1) | 3.38 (512, 1) | 1.71 (1024, 1) |
+| 3000 | 592.1 | 1.09 (1024, 1) | 1.11 (1024, 1) | 2.40 (256, 1) | 2.46 (512, 1) | 1.15 (1024, 1) |
+| 4096 | 529.0 | 1.18 (2048, 1) | 0.97 (2048, 1) | 1.78 (512, 1) | 1.80 (1024, 1) | 1.08 (2048, 1) |
+| 8192 | 578.3 | 1.06 (2048, 2) | 1.12 (2048, 2) | 1.25 (1024, 1) | 1.30 (2048, 1) | 1.28 (2048, 2) |
+
+### Float64, MKL, eight threads
+
+| N | `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 216.3 | 1.99 (128, 1) | 2.94 (128, 1) | 8.02 (64, 1) | 8.17 (64, 1) | 2.94 (128, 1) |
+| 512 | 211.2 | 1.79 (256, 1) | 1.63 (256, 1) | 4.07 (64, 1) | 4.04 (128, 1) | 2.02 (256, 1) |
+| 1024 | 169.2 | 1.25 (512, 1) | 1.33 (512, 1) | 2.57 (128, 1) | 2.57 (256, 1) | 1.42 (512, 1) |
+| 2048 | 190.9 | 1.37 (1024, 1) | 1.72 (1024, 1) | 3.22 (256, 1) | 2.71 (256, 2) | 1.42 (1024, 1) |
+| 3000 | 180.2 | 1.08 (1024, 1) | 1.22 (1024, 1) | 1.73 (256, 1) | 1.75 (512, 1) | 1.13 (1024, 1) |
+| 4096 | 204.5 | 1.36 (2048, 1) | 1.42 (2048, 1) | 1.98 (512, 1) | 2.03 (1024, 1) | 1.43 (2048, 1) |
+| 8192 | 235.1 | 1.50 (2048, 2) | 1.55 (2048, 2) | 1.65 (1024, 1) | 1.62 (2048, 1) | 1.55 (2048, 2) |
+
+### Float32, MKL, eight threads
+
+| N | `mul!` GFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | 48 + SW | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 256 | 710.9 | 5.35 (128, 1) | 5.31 (128, 1) | 18.57 (64, 1) | 18.89 (64, 1) | 6.44 (128, 1) |
+| 512 | 434.0 | 1.62 (256, 1) | 1.75 (256, 1) | 4.55 (64, 1) | 4.63 (128, 1) | 1.67 (256, 1) |
+| 1024 | 437.2 | 1.34 (512, 1) | 1.42 (512, 1) | 3.30 (128, 1) | 3.22 (256, 1) | 1.40 (512, 1) |
+| 2048 | 471.2 | 1.24 (1024, 1) | 1.36 (1024, 1) | 2.43 (256, 1) | 2.39 (512, 1) | 1.31 (1024, 1) |
+| 3000 | 509.9 | 1.33 (1024, 1) | 1.39 (1024, 1) | 2.27 (256, 1) | 2.24 (512, 1) | 1.36 (1024, 1) |
+| 4096 | 493.4 | 1.14 (2048, 1) | 1.21 (2048, 1) | 1.81 (512, 1) | 1.84 (1024, 1) | 1.19 (2048, 1) |
+| 8192 | 444.9 | 0.98 (2048, 2) | 1.03 (2048, 2) | 1.10 (1024, 1) | 1.12 (2048, 1) | 1.02 (2048, 2) |
+
+### BigFloat
+
+Each configuration in its own process, as above.
+
+| N | `mul!` MFLOP/s | Strassen–Winograd | Strassen | 48 accurate_261 | classical ⟨2,2,2⟩ (control) | Strassen–Winograd, no sharing |
+| --- | --- | --- | --- | --- | --- | --- |
+| 64 | 14.1 | 0.97 (32, 1) | 0.99 (32, 1) | 1.23 (16, 1) | 1.03 (32, 1) | 1.02 (32, 1) |
+| 128 | 14.5 | **0.96 (32, 2)** | 0.99 (64, 1) | 1.09 (16, 1) | 1.06 (64, 1) | 1.01 (64, 1) |
+| 256 | 9.4 | **0.58 (64, 2)** | **0.59 (64, 2)** | **0.62 (32, 1)** | **0.73 (64, 2)** | **0.61 (64, 2)** |
+
 ## [Where the time goes](@id perf-overhead)
 
 `benchmark/overhead.jl` splits the time of `fastmul!` at N = 4096 (Float64, OpenBLAS) into
@@ -280,7 +419,16 @@ by timing the programs on 1 × 1 blocks.
 | Strassen–Winograd, 512, 3 | 4 | 0.84 s | 61% | 39% | 0.004% |
 | 48 accurate_261, 256, 2 | 4 | 1.65 s | 28% | 72% | 0.021% |
 
-- The interpreter costs nothing measurable (under 30 ns per block operation), so the
+On the [x86-64 machine](@ref perf-znver3) (`benchmark/results/overhead-znver3.txt`):
+
+| Scheme, cut-off, levels | BLAS threads | Total | Leaf products | Additions | Interpreter (upper bound) |
+|---|---|---|---|---|---|
+| Strassen–Winograd, 512, 3 | 1 | 2.19 s | 75% | 25% | 0.003% |
+| 48 accurate_261, 256, 2 | 1 | 2.84 s | 49% | 51% | 0.026% |
+| Strassen–Winograd, 512, 3 | 8 | 0.91 s | 51% | 49% | 0.006% |
+| 48 accurate_261, 256, 2 | 8 | 2.05 s | 22% | 78% | 0.026% |
+
+- The interpreter costs nothing measurable (under 45 ns per block operation), so the
   program-interpreter design stays (no generated code).
 - The additions are memory-bound passes over whole blocks, and they run on one thread.
   With four BLAS threads the leaf products get four times faster but the additions do
@@ -303,5 +451,5 @@ julia --project=benchmark benchmark/report.jl                           # tables
 Results go to `benchmark/results/<cpu>.csv`, one file per machine (`<cpu>` is Julia's
 `Sys.CPU_NAME`), with a `<cpu>.txt` describing the machine.
 
-The single-thread and four-thread runs take 30 to 50 minutes each on this machine, most
+The single-thread and four-thread runs take 30 to 50 minutes each on the M1, most
 of it at N = 8192.
