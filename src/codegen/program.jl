@@ -504,6 +504,8 @@ function run_program!(C, A, B, prog::SchemeProgram{T}, slots, α = true, β = fa
     a, k, b = size(A, 1) ÷ n, size(A, 2) ÷ m, size(B, 2) ÷ p
     Aslots, Bslots, Pslots = slots
     αT, βT = convert(T, α), convert(T, β)
+    # From a value, not the type: ring elements (AbstractAlgebra, Nemo) have no `one(T)`.
+    oneT, zeroT = one(αT), zero(αT)
     for op in prog.ops
         if op isa CombineOp
             if op.side == 1
@@ -515,18 +517,18 @@ function run_program!(C, A, B, prog::SchemeProgram{T}, slots, α = true, β = fa
             if op.dest > 0
                 _multiply!(product!, _block(C, op.dest, n, a, b), A, B, op.a, op.b,
                            (n, m, a, k, b), Aslots, Bslots, op.alpha * αT,
-                           op.overwrite ? βT : one(T))
+                           op.overwrite ? βT : oneT)
             else
                 _multiply!(product!, Pslots[-op.dest], A, B, op.a, op.b, (n, m, a, k, b),
-                           Aslots, Bslots, op.alpha, op.overwrite ? zero(T) : one(T))
+                           Aslots, Bslots, op.alpha, op.overwrite ? zeroT : oneT)
             end
         else
             P = Pslots[op.src]
             if op.dest > 0
                 _accumulate!(_block(C, op.dest, n, a, b), P, op.coef * αT,
-                             op.overwrite ? βT : one(T))
+                             op.overwrite ? βT : oneT)
             else
-                _accumulate!(Pslots[-op.dest], P, op.coef, op.overwrite ? zero(T) : one(T))
+                _accumulate!(Pslots[-op.dest], P, op.coef, op.overwrite ? zeroT : oneT)
             end
         end
     end

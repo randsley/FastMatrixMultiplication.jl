@@ -8,6 +8,7 @@ import AbstractAlgebra
 using Nemo
 
 const FMM = FastMatrixMultiplication
+FMM_slot(R) = (M = AbstractAlgebra.matrix(R, [R(rand(-5:5)) for _ in 1:2, _ in 1:2]); view(M, 1:2, 1:2))
 
 coefs(p) = reduce(vcat, (o isa CombineOp ? o.coefs : o isa MultiplyOp ? [o.alpha] : [o.coef]
                          for o in p.ops))
@@ -77,5 +78,70 @@ structure(o::AccumulateOp) = (:accumulate, o.src, o.dest, o.overwrite)
         @test coefs(_ringprogram(p7, R)) == coefs(p7)
         @test_throws ArgumentError _ringprogram(p7, Native.GF(11))
         @test_throws ArgumentError _ringprogram(SchemeProgram(strassen(), Float64), R)
+    end
+
+    # Random entries that exercise each ring (small, so classical products stay cheap).
+    rnd(R) = R == K ? K(rand(-3:3)) + rand(-3:3) * a + rand(-3:3) * a^2 :
+             R == Zy ? Zy(rand(-3:3, rand(1:3))) : R(rand(-9:9))
+    mat(R, m, n) = AbstractAlgebra.matrix(R, [rnd(R) for _ in 1:m, _ in 1:n])
+
+    @testset "fastmul equals A * B: $R" for R in rings_all
+        schemes = Any[strassen(), strassen_winograd(), classical_scheme(2, 2, 2),
+                      [strassen(), strassen_winograd()]]
+        R in halves && append!(schemes, [dps48(:accurate_261), dps48(),
+                                         [dps48(:accurate_261), strassen_winograd()]])
+        for s in schemes, (M, K_, N) in ((8, 8, 8), (9, 10, 11), (7, 5, 3), (1, 6, 2)),
+                cse in (true, false)
+            A, B = mat(R, M, K_), mat(R, K_, N)
+            A0, B0 = deepcopy(A), deepcopy(B)
+            @test fastmul(A, B; scheme = s, cutoff = 1, cse) == A0 * B0
+            @test A == A0 && B == B0    # inputs untouched (elements may be mutable)
+        end
+        # α and β, as ring elements and as integers; β = 0 must not read C.
+        A, B, C0 = mat(R, 9, 10), mat(R, 10, 11), mat(R, 9, 11)
+        plan = plan_fastmul(strassen_winograd(), A, B; cutoff = 2)
+        @test length(plan.programs) == 2
+        toR(x) = x isa Bool ? R(Int(x)) : R(x)
+        for (α, β) in ((true, false), (1, 1), (R(3), R(2)), (-1, R(5)), (R(2), 0))
+            C = deepcopy(C0)
+            @test fastmul!(C, A, B, plan, α, β) == A * B * toR(α) + C0 * toR(β)
+        end
+        # A plan is reused for every product of its size and ring.
+        A2, B2 = mat(R, 9, 10), mat(R, 10, 11)
+        @test fastmul(A2, B2, plan) == A2 * B2
+        @test fastmul(A, B, plan) == A * B
+    end
+
+    @testset "below the cut-off and empty sizes" begin
+        R = QQ
+        A, B = mat(R, 5, 4), mat(R, 4, 3)
+        @test isempty(plan_fastmul(strassen(), A, B).programs)    # default cut-off
+        @test fastmul(A, B) == A * B
+        @test fastmul(mat(R, 0, 3), mat(R, 3, 2)) == zero_matrix(R, 0, 2)
+        @test fastmul(mat(R, 3, 0), mat(R, 0, 2); cutoff = 1) == zero_matrix(R, 3, 2)
+    end
+
+    @testset "errors" begin
+        F7, F11 = Native.GF(7), Native.GF(11)
+        A, B = mat(F7, 4, 4), mat(F7, 4, 4)
+        plan7 = plan_fastmul(strassen(), A, B; cutoff = 1)
+        @test_throws ArgumentError fastmul(A, mat(F11, 4, 4))
+        @test_throws ArgumentError fastmul(mat(F11, 4, 4), mat(F11, 4, 4), plan7)
+        @test_throws DimensionMismatch fastmul(A, mat(F7, 3, 4))
+        @test_throws DimensionMismatch fastmul(mat(F7, 4, 6), mat(F7, 6, 4), plan7)
+        @test_throws ArgumentError fastmul!(A, A, B, plan7)
+        @test_throws ArgumentError fastmul(mat(ZZ, 8, 8), mat(ZZ, 8, 8); scheme = dps48(),
+                                           cutoff = 1)
+        @test_throws ArgumentError plan_fastmul(strassen(), A, B; cutoff = 0)
+    end
+
+    @testset "a combination that reads its own slot" begin
+        # Not produced by the built-in schemes; the extension copes with it anyway.
+        R = K
+        X = mat(R, 4, 4)
+        slots = [FMM_slot(R) for _ in 1:2]
+        old = deepcopy(slots[1])
+        FMM._combine!(slots[1], X, 2, 2, 2, slots, [-1, 3], [R(2), R(1)])
+        @test slots[1] == old * R(2) + view(X, 1:2, 3:4)
     end
 end

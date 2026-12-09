@@ -19,15 +19,15 @@ _slot(proto::AbstractMatrix{T}, a, b) where {T} = _blockview(fill!(similar(proto
 
 Everything [`fastmul!`](@ref) needs to multiply an `M × K` by a `K × N` matrix with element
 type `T` without allocating: the compiled program for each recursion level and its
-workspace, whose blocks are views of type `V` (views of `Matrix{T}` on the CPU, or of a GPU
-array type). Build one with [`plan_fastmul`](@ref) and reuse it for every product of that
+workspace, whose blocks are views of type `V` (views of `Matrix{T}` on the CPU, of a GPU
+array type, or of an AbstractAlgebra/Nemo matrix type). Build one with [`plan_fastmul`](@ref) and reuse it for every product of that
 size and array type.
 
 Fields: `dims = (M, K, N)`; `programs[ℓ]`, the [`SchemeProgram`](@ref) applied at level `ℓ`;
 `levels[ℓ]`, the problem size `(M, K, N)` at level `ℓ`; `slots[ℓ]`, the workspace of level
 `ℓ`; `cutoff`. Below the last level, blocks are multiplied with `mul!`.
 """
-struct FastMulPlan{T,V<:AbstractMatrix{T}}
+struct FastMulPlan{T,V}
     dims::NTuple{3,Int}
     programs::Vector{SchemeProgram{T}}
     levels::Vector{NTuple{3,Int}}
