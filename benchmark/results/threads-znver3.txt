@@ -1,0 +1,6 @@
+Julia 1.13.4, znver3, 8 Julia threads, 8 BLAS threads (libopenblas64_.dll)
+Addition kernel dst = X11 - X22 alone, time with k tasks / time with 1 task:
+  n =  512: 1 task 35.8 GB/s; 1 tasks 1.0, 2 tasks 0.64, 4 tasks 0.48, 8 tasks 0.37
+  n = 1024: 1 task 17.6 GB/s; 1 tasks 1.0, 2 tasks 0.73, 4 tasks 0.64, 8 tasks 0.64
+  n = 2048: 1 task 18.8 GB/s; 1 tasks 1.0, 2 tasks 0.85, 4 tasks 0.8, 8 tasks 0.95
+  n = 4096: 1 task 17.5 GB/s; 1 tasks 1.0, 2 tasks 0.75, 4 tasks 0.77, 8 tasks 0.84
