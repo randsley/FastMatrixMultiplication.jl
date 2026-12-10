@@ -495,8 +495,8 @@ Each configuration in its own process, as above.
 `plan_fastmul(…; threads = k)` splits each block addition on the CPU over `k` Julia threads
 (blocks of at least 2^15 elements, by columns; the result is the same bit for bit). The
 leaf products keep the BLAS library's own threads. Measured with `benchmark/threads.jl`
-(Julia `-t 4`, 4 OpenBLAS threads, Apple M1; raw results in
-`benchmark/results/threads-apple-m1.csv`):
+(raw results in `benchmark/results/threads-<cpu>.csv`). On the Apple M1 (Julia `-t 4`,
+4 OpenBLAS threads):
 
 - The addition kernel alone (`dst = X₁₁ − X₂₂`) gains up to 20% with 4 tasks on blocks of
   2048 and 4096 (one core already reaches about 30 GB/s), and nothing on 1024.
@@ -504,8 +504,20 @@ leaf products keep the BLAS library's own threads. Measured with `benchmark/thre
   Strassen–Winograd: 0.80 → 0.79), and a loss of up to 33% at cut-off 512 for Float32,
   where many short additions sit between BLAS calls whose threads are still spinning.
 
-So the default is `threads = 1`. Machines whose single core reaches a smaller share of the
-memory bandwidth may gain more; the script records both measurements for comparison.
+On the AMD Ryzen 9 5900HX (Julia `-t 8`, 8 OpenBLAS threads; `threads-znver3.csv`), where
+one core reaches only 18 GB/s on large blocks, threads help more but not enough:
+
+- The kernel alone is 1.6–2.7 times faster with 4 or 8 tasks on blocks of 512 and 1024,
+  1.2–1.3 times on 2048 and 4096.
+- In `fastmul!` threads gain 5–18% where the additions dominate (small cut-offs, the 48
+  scheme: Float64 N = 4096, 48 + SW at cut-off 512, 2.15 → 1.76), but those configurations
+  are far slower than `mul!` anyway. At the best cut-off nothing beats `mul!` with 8 BLAS
+  threads up to N = 8192: Strassen–Winograd 1.05 (Float64) and 1.05 (Float32) without
+  threads, 1.06 and 1.11 with them.
+
+So the default is `threads = 1` on both machines. Threaded additions narrow the gap at
+small cut-offs but do not make a scheme pay against a multithreaded BLAS; fusing the
+additions into the products would be the next step, as on GPUs.
 
 ## [Where the time goes](@id perf-overhead)
 
