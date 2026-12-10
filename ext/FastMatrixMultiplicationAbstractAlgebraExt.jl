@@ -47,7 +47,8 @@ end
 # ZZ, QQ, GF(p) word-size and large, number field, ZZ[y]; AbstractAlgebra: GF(p), QQ, ZZ)
 # are used: add!(D, X, Y), sub!(D, X, Y), mul!(D, X, Y), mul!(D, X, c) with D ≠ X, zero!.
 # Not used: neg!, mul!(D, D, c), addmul! (wrong through a view for generic matrices, or for
-# Nemo's fpMatrix), and copyto!: on generic matrices it copies references to the elements,
+# Nemo's fpMatrix: Nemocas/Nemo.jl#2501; the workaround is permanent, not waiting on a fix),
+# and copyto!: on generic matrices it copies references to the elements,
 # and elements such as number-field elements are mutable and updated in place by later
 # operations, which then also change the source (possibly the caller's A or B). Every
 # block therefore owns its elements, and a copy is zero! followed by add!.
