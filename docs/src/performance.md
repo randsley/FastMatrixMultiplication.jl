@@ -23,6 +23,8 @@ On an Apple M1, square matrices:
 | BigFloat (generic `mul!`) | N = 128 (0.97)² | see [BigFloat](@ref perf-bigfloat) | 64 |
 | Float32, M1 GPU (Metal) | N = 16384 (0.83–0.88)³ | 0.83 at N = 16384 | 4096 |
 | Float16, M1 GPU (Metal) | N = 16384 (0.46–0.48)³ | see [GPU](@ref perf-gpu) | 2048 |
+| Float64, RTX 3080 Laptop GPU (CUDA) | N = 1024 (0.88) | 0.71 at N = 8192–16384 | 512–2048 |
+| Float32, Float16, RTX 3080 Laptop GPU (CUDA) | never up to N = 16384 | – | – |
 | Number field ℚ(∛2), AbstractAlgebra | N = 64 (0.87) | 0.48 at N = 256 (control 0.73) | 16 |
 | GF(p), AbstractAlgebra (generic) | N = 128 (0.89) | 0.59 at N = 512 | 32 |
 | Nemo `ZZMatrix`, `fpMatrix` (FLINT) | never up to N = 1024 | – | – |
@@ -273,6 +275,49 @@ reach 0.56 eps at five levels.
   LinearAlgebra's `BLAS.gemm!` on views allocate 64 bytes per call, so `fastmul!` on CPU
   arrays then allocates 64 bytes per leaf product instead of none. Julia 1.13 is not
   affected.
+
+## [GPU (NVIDIA RTX 3080 Laptop, CUDA)](@id perf-cuda)
+
+The same study as on the M1's GPU, on the Windows laptop's NVIDIA GeForce RTX 3080 Laptop
+GPU (16 GB, CUDA.jl 6.6, cuBLAS 13.10, driver for CUDA 13.5, default math mode: no TF32),
+with `benchmark/gpu/cuda/cuda.jl`: `fastmul!` on `CuArray`s against CUDA.jl's `mul!`
+(cuBLAS), the block additions as broadcasts. Float64 runs at about 0.29 TFLOP/s on this
+GPU, Float32 at 9–12 and Float16 (tensor cores) at 50–68.
+
+**Measuring.** A laptop GPU changes power state by itself: `benchmark/gpu/cuda/diagnose.jl`
+saw stretches of seconds in which every product ran at about 1 TFLOP/s instead of 9–50,
+for full arrays and views alike, typically after the GPU had idled while the CPU computed the
+reference product. Three runs (`znver3-cuda.csv`, `-cuda-warm.csv`, `-cuda-v3.csv`, the
+later ones with a warm-up and with `mul!` timed next to each scheme) gave consistent
+Float64 results but Float32 and Float16 ratios at N ≤ 4096 anywhere from 0.16 to 1.6. The
+table therefore takes, for every configuration, the fastest time over the three runs (a
+slower power state can only add time) and divides it by the fastest `mul!`. Best cut-off and
+levels in brackets.
+
+| N | Float64 | Float32 | Float16 |
+|---|---|---|---|
+| 1024 | **0.88** (Strassen, 512, 1) | 1.96 | 3.6 |
+| 2048 | **0.89** (SW, 512, 2) | 1.27 | 1.24¹ |
+| 4096 | **0.81** (SW, 512, 3) | 1.07 (SW, 2048, 1) | –¹ |
+| 8192 | **0.71** (48 + SW, 512, 3; SW 0.71) | 1.22 | 1.37 |
+| 16384 | **0.71** (SW, 2048, 3) | 1.08 (SW, 2048, 3) | 1.25 (SW, 4096, 2) |
+
+¹ cuBLAS's Float16 product at N = 2048 and 4096 never reached in these runs the 45–55
+TFLOP/s that `diagnose.jl` measured for it in steady state (27 and 19 at best), so the
+ratios against it would be too low. Against the diagnostic's steady-state rate, the best
+scheme is about 2 times slower at 2048 and about 1.2 times at 4096.
+
+- **Float64 gains as on a CPU**: 0.71 from N = 8192, consistent across all three runs to
+  1%. With products this slow, the memory-bound additions cost little. The ⟨4,4,4⟩:48
+  scheme ties with Strassen–Winograd (0.710 against 0.714 at N = 8192). Largest error:
+  1.85 eps(Float64) for four levels of Strassen–Winograd.
+- **Float32 and Float16 do not gain.** cuBLAS's products are fast enough that the separate
+  addition passes decide, as on the M1's GPU ([GPU (Apple M1, Metal)](@ref perf-gpu)). The
+  published gains on NVIDIA GPUs come from fusing the additions into the multiplication
+  kernel [Jangda2026](@cite), which this package does not do.
+- This GPU, like other consumer NVIDIA GPUs, runs Float64 at a small fraction of its
+  Float32 rate. On data-centre GPUs with fast Float64, Float64 products behave more like
+  Float32 here, so the Float64 gain should not be expected to carry over (not measured).
 
 ## [Matrices over rings (AbstractAlgebra, Nemo)](@id perf-rings)
 
@@ -560,6 +605,7 @@ julia --project=benchmark benchmark/bigfloat.jl                         # BigFlo
 julia --project=benchmark benchmark/rings.jl                            # AbstractAlgebra/Nemo matrices, one process per case
 julia --project=benchmark benchmark/rings.jl --report                   # tables for the rings section
 julia --project=benchmark -t 4 benchmark/threads.jl                    # threaded block additions
+julia --project=benchmark/gpu/cuda benchmark/gpu/cuda/cuda.jl          # NVIDIA GPU (own environment)
 julia --project=benchmark benchmark/overhead.jl [--threads=default]
 julia --project=benchmark/gpu benchmark/gpu/metal.jl                    # Apple GPU (Metal), Float32 and Float16
 julia --project=benchmark benchmark/report.jl                           # tables from the CSVs
