@@ -7,7 +7,7 @@
 #   julia --project=benchmark/gpu/cuda benchmark/gpu/cuda/cuda.jl            # the study (about an hour)
 #
 # Options: --sizes=1024,2048 --types=Float64,Float32,Float16 --methods=mul!,... --cutoffs=...
-# --out=path.csv. Appends to benchmark/results/<cpu>-cuda.csv (columns of ../metal.jl:
+# --out=path.csv. `ratio` is against a mul! timed just before each scheme. Appends to benchmark/results/<cpu>-cuda.csv (columns of ../metal.jl:
 # `err` is ‖Ĉ − AB‖_F / (‖A‖_F ‖B‖_F) in units of eps(T) against a Float64 product on the
 # CPU), and writes the GPU, driver and CUDA versions to <cpu>-cuda.txt. Every timed run ends
 # with CUDA.synchronize(). Sizes whose matrices and workspace would not fit in the GPU's
@@ -38,10 +38,12 @@ const SCHEMES = [("Strassen–Winograd", strassen_winograd()),
                  # so any gain it shows comes from blocking (only run when asked for).
                  ("classical 2x2x2 (control)", classical_scheme(2, 2, 2))]
 
-# Before timing, run f for at least `warmup` seconds: a laptop GPU raises its clocks only
-# under sustained load, and 15 runs of a 2 ms product are not enough (first run, 2026-12-09:
-# mul! at N = 2048 timed slower than a fastmul! that calls it seven times on bigger blocks).
-function besttime(f; warmup = 0.5, mintime = 1.0, minruns = 3, maxruns = 200)
+# Before timing, run f for at least `warmup` seconds. A laptop GPU changes power state on its
+# own: diagnose.jl (RTX 3080 Laptop, 2026-12-10) saw stretches of seconds in which every
+# product ran at about 1 TFLOP/s instead of 9–50, whatever its memory layout, typically after
+# the GPU had been idle (here: while the CPU computes the reference product). Hence also the
+# ratio: each scheme's time is divided by a mul! timed just before it, not once per size.
+function besttime(f; warmup = 3.0, mintime = 1.0, minruns = 3, maxruns = 200)
     t0 = time()
     while true
         f(); CUDA.synchronize()
@@ -109,12 +111,13 @@ function run_study()
                 d = length(plan.programs)
                 (d == 0 || d in seen) && continue
                 push!(seen, d)
+                tm = besttime(() -> mul!(Cd, Ad, Bd))      # baseline next to the scheme
                 t = besttime(() -> fastmul!(Cd, Ad, Bd, plan))
                 e = norm(Float64.(Array(Cd)) - ref) / (nA * nB) / eps(T)
-                @printf("  %-22s cse=%-5s cutoff %5d, %d level(s): %.4f s, %6.0f GFLOP/s, %.3f × mul!, error %.2f eps\n",
-                        name, cse, c, d, t, flops / t / 1e9, t / t0, e)
+                @printf("  %-22s cse=%-5s cutoff %5d, %d level(s): %.4f s, %6.0f GFLOP/s, %.3f × mul! (%.4f s), error %.2f eps\n",
+                        name, cse, c, d, t, flops / t / 1e9, t / tm, tm, e)
                 println(io, join((env..., T, N, "\"$name\"", c, cse, d, t, flops / t / 1e9,
-                                  t / t0, e), ','))
+                                  t / tm, e), ','))
                 flush(io)
                 plan = nothing; GC.gc(); CUDA.reclaim()   # free the workspace before the next plan
             end
