@@ -15,7 +15,11 @@ end
 
 `C = β C + α A B` by recursive fast matrix multiplication, with `mul!` semantics (`β = 0`
 never reads `C`; `C` must not share memory with `A` or `B`). The first form uses a plan from
-[`plan_fastmul`](@ref) for `C`'s element type and these sizes, and allocates nothing. The
+[`plan_fastmul`](@ref) for `C`'s element type and these sizes; for BLAS element types on the
+CPU with `threads = 1` it allocates nothing (threaded additions spawn tasks, element types
+such as `BigFloat` allocate in their own arithmetic, and GPU back ends may allocate in their
+libraries). A plan holds the workspace, so one plan must not be used by two calls running
+at the same time (for example from different tasks); give each task its own plan. The
 second builds the plan first; the keywords are those of [`plan_fastmul`](@ref).
 
 Each level splits the matrices into the scheme's blocks and runs its

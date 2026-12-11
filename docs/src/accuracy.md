@@ -253,5 +253,6 @@ part D).
 4. **Strassen–Winograd is the least accurate fast scheme on zero-mean data and among the
    most accurate on [0,1] data**, as in the first study; Strassen is the reverse (44 eps
    on [0,1] at N = 8192).
-5. **Sharing additions never hurts and helps the 48 schemes** (first table): use the
-   default `cse = true`.
+5. **Sharing additions did not hurt in these measurements and helps the 48 schemes** (first
+   table): use the default `cse = true`. Sharing changes the order of the sums, so this is
+   a measured result for these schemes and inputs, not a guarantee.

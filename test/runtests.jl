@@ -401,6 +401,11 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
         end
         @test plan_fastmul(strassen(), Float64, 8, 8, 8).threads == 1    # opt-in
         @test_throws ArgumentError plan_fastmul(strassen(), Float64, 8, 8, 8; threads = 0)
+        # A ⟨1,1,1⟩ scheme never shrinks the problem: an error, not an endless planning loop
+        # (found in review, 2026-12-10), also as the last of a list.
+        @test_throws ArgumentError plan_fastmul(classical_scheme(1, 1, 1), Float64, 64, 64, 64; cutoff = 8)
+        @test_throws ArgumentError plan_fastmul([strassen(), classical_scheme(1, 1, 1)], Float64, 64, 64, 64; cutoff = 8)
+        @test isempty(plan_fastmul(classical_scheme(1, 1, 1), Float64, 4, 4, 4; cutoff = 8).programs)   # below the cut-off: fine
         # Small blocks are never threaded (and so allocate nothing, see above).
         @test FastMatrixMultiplication._ntasks(zeros(100, 100), 8) == 1
         # Workspace: as many elements as the slots of every level hold.
@@ -537,7 +542,8 @@ const BUILTINS = [classical_scheme(2, 2, 2), classical_scheme(2, 3, 4), strassen
             idx = joinpath(dir, "index.tsv")
             write(idx, "# commit $("ab"^20)\n" * join(lines, '\n') * "\n")
             FMM._INDEX[] = FMM._read_index(idx)
-            url = "file://" * replace(mirror, '\\' => '/')
+            m_ = replace(mirror, '\\' => '/')
+            url = "file://" * (startswith(m_, "/") ? m_ : "/" * m_)   # file:///C:/… on Windows
             withenv("FMM_PERMINOV_URL" => url, "FMM_PERMINOV_CACHE" => cache) do
                 e = only(perminov_index(format = (3, 3, 3)))
                 @test perminov_path(e; download = false) === nothing

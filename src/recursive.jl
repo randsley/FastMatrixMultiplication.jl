@@ -126,6 +126,9 @@ function _plan_fastmul(scheme, proto::AbstractMatrix{T}, M::Integer, K::Integer,
         n, m, p = prog.format
         a, k, b = dims[1] ÷ n, dims[2] ÷ m, dims[3] ÷ p
         min(a, k, b) >= cutoff || break
+        (n, m, p) == (1, 1, 1) && throw(ArgumentError(
+            "scheme \"$(prog.name)\" has format ⟨1,1,1⟩, which does not reduce the problem; " *
+            "it cannot be used as a recursion level"))
         push!(programs, prog)
         push!(levels, dims)
         push!(slots, (V[_slot(proto, a, k) for _ in 1:prog.nslots[1]],

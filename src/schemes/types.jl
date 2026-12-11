@@ -59,7 +59,10 @@ end
 """
     rank(s::BilinearScheme)
 
-The number of multiplications `r` of the scheme (its tensor rank as a decomposition).
+The number of multiplications `r` of the scheme: the length of its decomposition of the
+matrix multiplication tensor. This is an upper bound on the tensor's rank, not necessarily
+the smallest possible (for example, `rank(kron(strassen(), strassen())) == 49`, while
+⟨4,4,4⟩ has decompositions of length 48).
 
 ```jldoctest
 julia> using LinearAlgebra: rank

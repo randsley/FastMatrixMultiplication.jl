@@ -193,4 +193,8 @@ structure(o::AccumulateOp) = (:accumulate, o.src, o.dest, o.overwrite)
         FMM._combine!(slots[1], X, 2, 2, 2, slots, [-1, 3], [R(2), R(1)])
         @test slots[1] == old * R(2) + view(X, 1:2, 3:4)
     end
+    @testset "⟨1,1,1⟩ scheme refused by the planner" begin
+        A = AbstractAlgebra.matrix(AbstractAlgebra.GF(7), [AbstractAlgebra.GF(7)(i + j) for i in 1:16, j in 1:16])
+        @test_throws ArgumentError plan_fastmul(classical_scheme(1, 1, 1), A, A; cutoff = 2)
+    end
 end
